@@ -1,0 +1,23 @@
+[
+    {
+        "description": "Total water outage in high-density urban slum for 72 hours.",
+        "severity": 9,
+        "urgency": 10,
+        "vulnerability": 8,
+        "reasoning": "High population density + immediate dehydration risk + poor sanitation."
+    },
+    {
+        "description": "Local primary school requesting 50 new textbooks for next semester.",
+        "severity": 3,
+        "urgency": 2,
+        "vulnerability": 4,
+        "reasoning": "Non-life-threatening. Long-term developmental need, not a 24h crisis."
+    },
+    {
+        "description": "Minor flash flood in rural village; 5 houses damaged but no casualties.",
+        "severity": 5,
+        "urgency": 6,
+        "vulnerability": 5,
+        "reasoning": "Infrastructure damage requires attention, but basic survival needs are currently met."
+    }
+]

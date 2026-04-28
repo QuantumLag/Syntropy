@@ -1,0 +1,10 @@
+pydantic
+python-dotenv
+Pillow
+pdfplumber
+SpeechRecognition
+google-generativeai
+fastapi
+uvicorn
+python-multipart
+firebase-admin

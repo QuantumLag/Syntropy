@@ -1,0 +1,31 @@
+[
+    {
+        "name": "Arjun Mehta",
+        "specialty": "Logistics & Supply Chain",
+        "location": "Bangalore North",
+        "available_assets": [
+            "4x4 Truck",
+            "Portable Generator"
+        ],
+        "experience_level": "Expert"
+    },
+    {
+        "name": "Dr. Sara Khan",
+        "specialty": "Emergency Medicine / Health",
+        "location": "Central Bangalore",
+        "available_assets": [
+            "Basic Trauma Kit",
+            "Access to Insulin supply"
+        ],
+        "experience_level": "Medical Professional"
+    },
+    {
+        "name": "Priya Das",
+        "specialty": "Protection & Safety",
+        "location": "Bangalore Rural",
+        "available_assets": [
+            "Solar Lighting Kits"
+        ],
+        "experience_level": "Intermediate"
+    }
+]

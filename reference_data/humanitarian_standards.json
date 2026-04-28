@@ -1,0 +1,42 @@
+{
+    "WASH": {
+        "cluster": "Water, Sanitation and Hygiene",
+        "standard": "15L water/person/day",
+        "critical_threshold": "3L/day",
+        "indicators": [
+            "water access",
+            "latrine ratio",
+            "handwashing stations"
+        ]
+    },
+    "Education": {
+        "cluster": "Education",
+        "standard": "1 teacher per 40 children; safe space within 3km",
+        "critical_threshold": "0 access to learning for >3 months",
+        "indicators": [
+            "enrollment",
+            "learning materials",
+            "school safety"
+        ]
+    },
+    "Health": {
+        "cluster": "Health",
+        "standard": "1 community health worker per 1,000 people",
+        "critical_threshold": "Outbreak of communicable disease",
+        "indicators": [
+            "vaccination rates",
+            "maternal care",
+            "trauma response"
+        ]
+    },
+    "Protection": {
+        "cluster": "Protection",
+        "standard": "Safe environment for vulnerable groups",
+        "critical_threshold": "Immediate threat of violence or displacement",
+        "indicators": [
+            "GBV prevention",
+            "child protection",
+            "legal aid"
+        ]
+    }
+}
