@@ -8,23 +8,26 @@ enum UNCluster {
   protection,
   shelter,
   logistics,
+  education,
 }
 
 extension UNClusterExtension on UNCluster {
   String get label {
     switch (this) {
       case UNCluster.health:
-        return "HEALTH";
+        return "Health";
       case UNCluster.wash:
         return "WASH";
       case UNCluster.foodSecurity:
-        return "FOOD SECURITY";
+        return "Food security";
       case UNCluster.protection:
-        return "PROTECTION";
+        return "Protection";
       case UNCluster.shelter:
-        return "SHELTER";
+        return "Shelter";
       case UNCluster.logistics:
-        return "LOGISTICS";
+        return "Logistics";
+      case UNCluster.education:
+        return "Education";
     }
   }
 
@@ -42,8 +45,20 @@ extension UNClusterExtension on UNCluster {
         return AppColors.clusterShelter;
       case UNCluster.logistics:
         return AppColors.clusterLogistics;
+      case UNCluster.education:
+        return AppColors.clusterEducation;
     }
   }
+
+  IconData get icon => switch (this) {
+        UNCluster.health => Icons.medical_services_outlined,
+        UNCluster.wash => Icons.water_drop_outlined,
+        UNCluster.foodSecurity => Icons.restaurant_outlined,
+        UNCluster.protection => Icons.health_and_safety_outlined,
+        UNCluster.shelter => Icons.house_outlined,
+        UNCluster.logistics => Icons.local_shipping_outlined,
+        UNCluster.education => Icons.school_outlined,
+      };
 
   String get iconPath {
     return name;
@@ -70,7 +85,7 @@ extension PriorityExtension on PriorityLevel {
     }
   }
 
-  String get label => "P${index + 1}";
+  String get label => const ["Critical", "Severe", "Moderate", "Low", "Minimal"][index];
 }
 
 enum IncidentStatus { active, processing, deployed, resolved }
@@ -79,13 +94,13 @@ extension IncidentStatusExtension on IncidentStatus {
   String get label {
     switch (this) {
       case IncidentStatus.active:
-        return "ACTIVE";
+        return "Needs a team";
       case IncidentStatus.processing:
-        return "PROCESSING";
+        return "Processing";
       case IncidentStatus.deployed:
-        return "DEPLOYED";
+        return "Team deployed";
       case IncidentStatus.resolved:
-        return "RESOLVED";
+        return "Resolved";
     }
   }
 
@@ -123,6 +138,17 @@ class IncidentModel {
   final List<SphereCheck> sphereChecks;
   final String reportedBy;
 
+  // Live-backend fields (null for demo data).
+  final String? reportId;
+  final String? aiMode; // "gemini" | "offline-heuristic" | "partial-heuristic"
+  final String? sourceFile;
+  final String? gapAnalysis;
+  final double? certainty; // 0-10
+  final List<MissionUpdate> missionUpdates;
+  final List<String> deployedTeam;
+
+  bool get isLive => reportId != null;
+
   IncidentModel({
     required this.id,
     required this.cluster,
@@ -142,7 +168,91 @@ class IncidentModel {
     required this.strategicBriefing,
     required this.sphereChecks,
     required this.reportedBy,
+    this.reportId,
+    this.aiMode,
+    this.sourceFile,
+    this.gapAnalysis,
+    this.certainty,
+    this.missionUpdates = const [],
+    this.deployedTeam = const [],
   });
+
+  IncidentModel withUpdate(MissionUpdate u) => IncidentModel(
+        id: id,
+        cluster: cluster,
+        priority: priority,
+        location: location,
+        description: description,
+        reportedAt: reportedAt,
+        status: status,
+        latitude: latitude,
+        longitude: longitude,
+        miraScore: miraScore,
+        severityScore: severityScore,
+        urgencyScore: urgencyScore,
+        vulnerabilityScore: vulnerabilityScore,
+        miraPhase: miraPhase,
+        aiReasoning: aiReasoning,
+        strategicBriefing: strategicBriefing,
+        sphereChecks: sphereChecks,
+        reportedBy: reportedBy,
+        reportId: reportId,
+        aiMode: aiMode,
+        sourceFile: sourceFile,
+        gapAnalysis: gapAnalysis,
+        certainty: certainty,
+        missionUpdates: [...missionUpdates, u],
+        deployedTeam: deployedTeam,
+      );
+}
+
+/// A field update posted by a volunteer on an incident.
+class MissionUpdate {
+  final String volunteerId;
+  final String volunteerName;
+  final String status; // en_route | on_site | completed | offered | note
+  final String? note;
+  final DateTime at;
+  final String? clientId; // id given by the phone that made it
+
+  MissionUpdate({
+    required this.volunteerId,
+    required this.volunteerName,
+    required this.status,
+    this.note,
+    required this.at,
+    this.clientId,
+  });
+
+  String get label {
+    switch (status) {
+      case "en_route":
+        return "En route";
+      case "on_site":
+        return "On site";
+      case "completed":
+        return "Completed";
+      case "offered":
+        return "Offered help";
+      default:
+        return "Note";
+    }
+  }
+
+  Color get color {
+    switch (status) {
+      case "en_route":
+        return AppColors.accentAmber;
+      case "on_site":
+        return AppColors.accentCyan;
+      case "completed":
+        return AppColors.accentGreen;
+      case "offered":
+        return AppColors.accentPurple;
+      default:
+        return AppColors.textSecondary;
+    }
+  }
 }
 
 class SphereCheck {
@@ -168,6 +278,15 @@ class VolunteerModel {
   final bool isAvailable;
   final int activeDeployments; // 0–3
   final bool isLead;
+  final String? specialty;
+  final String? experienceLevel;
+  final String? username;
+  final String? area;
+  final List<String> assets;
+  final String status; // available | off_duty | deployed
+  final int missionsCompleted;
+  final String? phone;
+  final List<String> languages;
 
   VolunteerModel({
     required this.id,
@@ -180,9 +299,21 @@ class VolunteerModel {
     required this.isAvailable,
     required this.activeDeployments,
     required this.isLead,
+    this.specialty,
+    this.experienceLevel,
+    this.username,
+    this.area,
+    this.assets = const [],
+    this.status = "available",
+    this.missionsCompleted = 0,
+    this.phone,
+    this.languages = const [],
   });
 
+  VolunteerModel withStatus(String status) => copyWith(status: status);
+
   VolunteerModel copyWith({
+    String? status,
     String? id,
     String? name,
     String? initials,
@@ -205,6 +336,15 @@ class VolunteerModel {
       isAvailable: isAvailable ?? this.isAvailable,
       activeDeployments: activeDeployments ?? this.activeDeployments,
       isLead: isLead ?? this.isLead,
+      specialty: specialty,
+      experienceLevel: experienceLevel,
+      username: username,
+      area: area,
+      assets: assets,
+      status: status ?? this.status,
+      missionsCompleted: missionsCompleted,
+      phone: phone,
+      languages: languages,
     );
   }
 }
@@ -216,6 +356,8 @@ class ReportFile {
   final DateTime uploadedAt;
   final bool isProcessing;
   final String? linkedIncidentId;
+  final String? url;
+  final int? sizeBytes;
 
   ReportFile({
     required this.id,
@@ -224,5 +366,7 @@ class ReportFile {
     required this.uploadedAt,
     required this.isProcessing,
     this.linkedIncidentId,
+    this.url,
+    this.sizeBytes,
   });
 }

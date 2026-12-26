@@ -1,348 +1,232 @@
 import 'package:flutter/material.dart';
-import 'package:syntropy/core/constants/app_spacing.dart';
 import 'package:syntropy/core/models/incident_model.dart';
+import 'package:syntropy/core/services/api_service.dart';
 import 'package:syntropy/core/theme/app_colors.dart';
 import 'package:syntropy/core/theme/app_text_styles.dart';
-import 'package:syntropy/presentation/map/widgets/mira_gauge_painter.dart';
-import 'package:syntropy/presentation/map/widgets/score_breakdown_bar.dart';
-import 'package:syntropy/presentation/map/widgets/sphere_check_tile.dart';
-import 'package:syntropy/presentation/map/widgets/volunteer_team_card.dart';
+import 'package:syntropy/presentation/common/ui.dart';
 
-String _formatTimeAgo(DateTime time) {
-  final difference = DateTime.now().difference(time);
-  if (difference.inMinutes < 60) {
-    return '${difference.inMinutes} min ago';
-  } else if (difference.inHours < 24) {
-    return '${difference.inHours} hr ago';
-  } else {
-    return '${difference.inDays} d ago';
-  }
-}
-
-class DetailDrawer extends StatelessWidget {
+/// Everything about one incident, ending in the one action it needs next.
+class DetailDrawer extends StatefulWidget {
   final IncidentModel incident;
-  final List<VolunteerModel> volunteers;
   final VoidCallback onClose;
-  final VoidCallback onDeploy;
+  final Future<void> Function(List<VolunteerModel> team) onDeploy;
+  final Future<void> Function(String status) onStatusChange;
 
   const DetailDrawer({
     super.key,
     required this.incident,
-    required this.volunteers,
     required this.onClose,
     required this.onDeploy,
+    required this.onStatusChange,
   });
 
   @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: AppSpacing.detailDrawerWidth,
-      decoration: BoxDecoration(
-        color: AppColors.backgroundSecondary,
-        border: Border(
-          left: BorderSide(color: AppColors.borderSubtle, width: 1),
-        ),
-      ),
-      child: Column(
-        children: [
-          Expanded(
-            child: SingleChildScrollView(
-              padding: EdgeInsets.all(AppSpacing.lg),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _DrawerHeader(incident: incident, onClose: onClose),
-                  SizedBox(height: AppSpacing.lg),
-                  _SectionContainer(
-                    label: "MIRA ENGINE",
-                    labelColor: AppColors.accentPurple,
-                    labelIcon: Icons.auto_awesome,
-                    child: Column(
-                      children: [
-                        MiraGauge(incident: incident),
-                        SizedBox(height: AppSpacing.lg),
-                        ScoreBreakdownBar(
-                          label: "Severity (40%)",
-                          value: incident.severityScore,
-                          maxValue: 40,
-                          color: AppColors.accentRed,
-                        ),
-                        SizedBox(height: AppSpacing.md),
-                        ScoreBreakdownBar(
-                          label: "Urgency (40%)",
-                          value: incident.urgencyScore,
-                          maxValue: 40,
-                          color: AppColors.accentAmber,
-                        ),
-                        SizedBox(height: AppSpacing.md),
-                        ScoreBreakdownBar(
-                          label: "Vulnerability (20%)",
-                          value: incident.vulnerabilityScore,
-                          maxValue: 20,
-                          color: AppColors.accentPurple,
-                        ),
-                      ],
-                    ),
-                  ),
-                  SizedBox(height: AppSpacing.lg),
-                  _SectionContainer(
-                    label: "SPHERE STANDARDS",
-                    labelColor: AppColors.accentGreen,
-                    labelIcon: Icons.shield_outlined,
-                    child: Column(
-                      children: incident.sphereChecks
-                          .map((c) => SphereCheckTile(check: c))
-                          .toList(),
-                    ),
-                  ),
-                  SizedBox(height: AppSpacing.lg),
-                  _DrawerSectionLabel(
-                    label: "AI REASONING & EVIDENCE",
-                    icon: Icons.psychology_outlined,
-                    color: AppColors.accentCyan,
-                  ),
-                  SizedBox(height: AppSpacing.sm),
-                  Text(
-                    incident.aiReasoning,
-                    style:
-                        AppTextStyles.bodySmall.copyWith(height: 1.6),
-                  ),
-                  SizedBox(height: AppSpacing.lg),
-                  _SectionContainer(
-                    label: "STRATEGIC BRIEFING",
-                    labelColor: AppColors.accentAmber,
-                    labelIcon: Icons.list_alt_outlined,
-                    child: Column(
-                      children: incident.strategicBriefing
-                          .asMap()
-                          .entries
-                          .map((e) => _BriefingItem(
-                                number: e.key + 1,
-                                text: e.value,
-                              ))
-                          .toList(),
-                    ),
-                  ),
-                  SizedBox(height: AppSpacing.lg),
-                  _DrawerSectionLabel(
-                    label: "RECOMMENDED TEAM",
-                    icon: Icons.group_outlined,
-                    color: AppColors.textSecondary,
-                  ),
-                  SizedBox(height: AppSpacing.sm),
-                  ...volunteers
-                      .take(3)
-                      .toList()
-                      .asMap()
-                      .entries
-                      .map((e) => VolunteerTeamCard(
-                            volunteer: e.value.copyWith(isLead: e.key == 0),
-                          )),
-                  SizedBox(height: AppSpacing.xxxl),
-                ],
-              ),
-            ),
-          ),
-          _DeployButton(onDeploy: onDeploy),
-        ],
-      ),
-    );
-  }
+  State<DetailDrawer> createState() => _DetailDrawerState();
 }
 
-class _DrawerHeader extends StatelessWidget {
-  final IncidentModel incident;
-  final VoidCallback onClose;
+class _DetailDrawerState extends State<DetailDrawer> {
+  BriefingResult? _brief;
+  bool _loading = false;
+  String? _error;
+  bool _busy = false;
 
-  const _DrawerHeader({
-    required this.incident,
-    required this.onClose,
-  });
+  IncidentModel get i => widget.incident;
+  List<VolunteerModel> get _team => _brief?.team ?? const [];
+
+  @override
+  void initState() {
+    super.initState();
+    _fetch();
+  }
+
+  Future<void> _fetch({bool refresh = false}) async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final b = await ApiService.fetchBriefing(i.reportId!, refresh: refresh);
+      if (mounted) setState(() => _brief = b);
+    } catch (e) {
+      if (mounted) setState(() => _error = e.toString());
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _act() async {
+    setState(() => _busy = true);
+    await switch (i.status) {
+      IncidentStatus.deployed => widget.onStatusChange('resolved'),
+      IncidentStatus.resolved => widget.onStatusChange('pending_review'),
+      _ => widget.onDeploy(_team),
+    };
+    if (mounted) setState(() => _busy = false);
+  }
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Expanded(
+    final open = i.status == IncidentStatus.active;
+    final action = switch (i.status) {
+      IncidentStatus.deployed => "Mark as resolved",
+      IncidentStatus.resolved => "Reopen incident",
+      _ => _team.isEmpty ? "Send team" : "Send this team of ${_team.length}",
+    };
+    Widget section(String title, List<Widget> children, {Widget? trailing}) => Padding(
+          padding: const EdgeInsets.only(top: 24),
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  _ClusterPill(incident.cluster),
-                  SizedBox(width: AppSpacing.sm),
-                  Text(incident.id, style: AppTextStyles.scoreSM),
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [SectionTitle(title, trailing: trailing), ...children]),
+        );
+
+    return Material(
+      color: AppColors.backgroundSecondary,
+      child: Column(children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 8, 8, 0),
+          child: Row(children: [
+            Expanded(child: IncidentMeta(i)),
+            IconButton(tooltip: "Close", onPressed: widget.onClose, icon: const Icon(Icons.close)),
+          ]),
+        ),
+        Expanded(
+          child: ListView(padding: const EdgeInsets.fromLTRB(20, 4, 20, 24), children: [
+            Text(i.location, style: AppTextStyles.h1),
+            const SizedBox(height: 4),
+            Text("Reported ${timeAgo(i.reportedAt)} by ${i.reportedBy}",
+                style: AppTextStyles.caption),
+            const SizedBox(height: 10),
+            Align(
+                alignment: Alignment.centerLeft, child: Tag(i.status.label, color: i.status.color)),
+            if (i.gapAnalysis != null)
+              section("What's needed", [
+                Text(i.gapAnalysis!, style: AppTextStyles.body),
+                for (final c in i.sphereChecks)
+                  Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Text("Below standard: ${c.standard}", style: AppTextStyles.caption)),
+              ]),
+            section("Situation", [
+              Text(i.description, style: AppTextStyles.body),
+              if (i.sourceFile != null)
+                Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Text("From ${i.sourceFile}", style: AppTextStyles.caption)),
+            ]),
+            if (i.missionUpdates.isNotEmpty)
+              section("Field updates", [for (final u in i.missionUpdates.reversed) UpdateRow(u)]),
+            section(open ? "Suggested team" : "Team", [
+              if (_loading && _brief == null)
+                Text("Finding the nearest volunteers with the right skills…",
+                    style: AppTextStyles.bodySmall)
+              else if (_error != null && _brief == null)
+                Text("$_error", style: AppTextStyles.bodySmall)
+              else if (_team.isEmpty)
+                Text("No suitable volunteers are available right now.",
+                    style: AppTextStyles.bodySmall),
+              for (final v in _team)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Avatar(v.initials),
+                  title: Text(v.name, style: AppTextStyles.title),
+                  subtitle: Text(
+                      [if (v.isLead) "Team lead", if (v.specialty != null) v.specialty!]
+                          .join(" · "),
+                      style: AppTextStyles.caption),
+                  trailing: Text("${v.distanceKm.toStringAsFixed(1)} km",
+                      style: AppTextStyles.caption),
+                ),
+            ]),
+            if (_brief != null && _brief!.actions.isNotEmpty)
+              section(
+                "Plan",
+                [
+                  for (final (n, a) in _brief!.actions.indexed)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        SizedBox(
+                            width: 24,
+                            child: Text("${n + 1}.",
+                                style:
+                                    AppTextStyles.body.copyWith(color: AppColors.textMuted))),
+                        Expanded(child: Text(a, style: AppTextStyles.body)),
+                      ]),
+                    ),
+                  if (_brief!.deploymentStrategy.isNotEmpty)
+                    Text(_brief!.deploymentStrategy, style: AppTextStyles.bodySmall),
                 ],
+                trailing: TextButton(
+                    onPressed: _loading ? null : () => _fetch(refresh: true),
+                    child: Text(_loading ? "Writing…" : "Rewrite")),
               ),
-              SizedBox(height: AppSpacing.sm),
-              Text(incident.location, style: AppTextStyles.h2),
-              SizedBox(height: 4),
+            section("Priority score", [
+              Row(crossAxisAlignment: CrossAxisAlignment.baseline, textBaseline: TextBaseline.alphabetic, children: [
+                Text(i.miraScore.round().toString(),
+                    style: AppTextStyles.figure.copyWith(color: i.priority.color)),
+                Text(" of 100", style: AppTextStyles.bodySmall),
+                const Spacer(),
+                Text("MIRA ${i.miraPhase}", style: AppTextStyles.caption),
+              ]),
+              const SizedBox(height: 12),
+              _ScoreBar("Severity", i.severityScore, 40),
+              _ScoreBar("Urgency", i.urgencyScore, 40),
+              _ScoreBar("Vulnerability", i.vulnerabilityScore, 20),
+              const SizedBox(height: 4),
+              Text(i.aiReasoning, style: AppTextStyles.bodySmall),
+              const SizedBox(height: 6),
               Text(
-                "${_formatTimeAgo(incident.reportedAt)} · reported by ${incident.reportedBy}",
-                style: AppTextStyles.caption,
-              ),
-            ],
+                  switch (i.aiMode) {
+                    'gemini' => "Scored by Gemini",
+                    'demo-seed' => "Demo incident",
+                    _ => "Scored by keywords. Add a Gemini key for full analysis.",
+                  },
+                  style: AppTextStyles.caption),
+            ]),
+          ]),
+        ),
+        const Divider(),
+        Padding(
+          padding: const EdgeInsets.all(14),
+          child: SizedBox(
+            width: double.infinity,
+            child: i.status == IncidentStatus.resolved
+                ? OutlinedButton(onPressed: _busy ? null : _act, child: Text(action))
+                : FilledButton(
+                    onPressed: _busy || (open && _team.isEmpty) ? null : _act,
+                    child: Text(_busy ? "Working…" : action)),
           ),
         ),
-        IconButton(
-          onPressed: onClose,
-          icon: const Icon(Icons.close, color: AppColors.textMuted, size: 20),
-        ),
-      ],
+      ]),
     );
   }
 }
 
-class _ClusterPill extends StatelessWidget {
-  final UNCluster cluster;
-
-  const _ClusterPill(this.cluster);
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: cluster.color.withAlpha(38),
-        border: Border.all(color: cluster.color, width: 1),
-        borderRadius: BorderRadius.circular(AppSpacing.chipRadius),
-      ),
-      child: Text(
-        cluster.label,
-        style: AppTextStyles.scoreSM.copyWith(color: cluster.color),
-      ),
-    );
-  }
-}
-
-class _SectionContainer extends StatelessWidget {
+class _ScoreBar extends StatelessWidget {
   final String label;
-  final Color labelColor;
-  final IconData labelIcon;
-  final Widget child;
-
-  const _SectionContainer({
-    required this.label,
-    required this.labelColor,
-    required this.labelIcon,
-    required this.child,
-  });
+  final double value;
+  final double max;
+  const _ScoreBar(this.label, this.value, this.max);
 
   @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _DrawerSectionLabel(
-          label: label,
-          icon: labelIcon,
-          color: labelColor,
-        ),
-        SizedBox(height: AppSpacing.sm),
-        child,
-      ],
-    );
-  }
-}
-
-class _DrawerSectionLabel extends StatelessWidget {
-  final String label;
-  final IconData icon;
-  final Color color;
-
-  const _DrawerSectionLabel({
-    required this.label,
-    required this.icon,
-    required this.color,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Icon(icon, size: 16, color: color),
-        SizedBox(width: AppSpacing.sm),
-        Text(
-          label,
-          style: AppTextStyles.label.copyWith(color: color),
-        ),
-      ],
-    );
-  }
-}
-
-class _BriefingItem extends StatelessWidget {
-  final int number;
-  final String text;
-
-  const _BriefingItem({required this.number, required this.text});
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: EdgeInsets.symmetric(vertical: AppSpacing.sm),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            width: 24,
-            height: 24,
-            decoration: BoxDecoration(
-              color: AppColors.accentAmber.withAlpha(38),
-              shape: BoxShape.circle,
-              border:
-                  Border.all(color: AppColors.accentAmber, width: 1),
-            ),
-            child: Center(
-              child: Text(
-                number.toString(),
-                style: AppTextStyles.scoreSM
-                    .copyWith(color: AppColors.accentAmber),
-              ),
-            ),
-          ),
-          SizedBox(width: AppSpacing.md),
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.only(bottom: 10),
+        child: Row(children: [
+          SizedBox(width: 96, child: Text(label, style: AppTextStyles.bodySmall)),
           Expanded(
-            child: Text(
-              text,
-              style: AppTextStyles.bodySmall.copyWith(height: 1.5),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(3),
+              child: LinearProgressIndicator(
+                  value: (value / max).clamp(0, 1),
+                  minHeight: 6,
+                  color: AppColors.textSecondary,
+                  backgroundColor: AppColors.backgroundTertiary),
             ),
           ),
-        ],
-      ),
-    );
-  }
-}
-
-class _DeployButton extends StatelessWidget {
-  final VoidCallback onDeploy;
-
-  const _DeployButton({required this.onDeploy});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      margin: EdgeInsets.all(AppSpacing.lg),
-      child: ElevatedButton.icon(
-        onPressed: onDeploy,
-        icon: const Icon(Icons.rocket_launch_outlined,
-            size: 18, color: AppColors.backgroundPrimary),
-        label: Text(
-          "DEPLOY TEAM",
-          style: AppTextStyles.body.copyWith(
-            color: AppColors.backgroundPrimary,
-            fontWeight: FontWeight.w600,
-            letterSpacing: 0.8,
-          ),
-        ),
-        style: ElevatedButton.styleFrom(
-          backgroundColor: AppColors.accentGreen,
-          minimumSize: const Size(double.infinity, 48),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(AppSpacing.buttonRadius),
-          ),
-        ),
-      ),
-    );
-  }
+          SizedBox(
+              width: 56,
+              child: Text("${value.round()}/${max.round()}",
+                  textAlign: TextAlign.right, style: AppTextStyles.caption)),
+        ]),
+      );
 }

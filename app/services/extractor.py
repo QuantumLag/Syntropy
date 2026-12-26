@@ -1,66 +1,86 @@
-import PIL.Image
-import pdfplumber
-import speech_recognition as sr
 import logging
+import mimetypes
+from dataclasses import dataclass, field
 
-# A Logger writes errors to a file or a cloud console (like Google Cloud Logging). 
-# Using __name__ ensures that the logs tell you exactly which file the error happened in.
+import pdfplumber
+
 logger = logging.getLogger(__name__)
 
-def image_input(path):
-    try:
-        return PIL.Image.open(path)
-    except Exception as e:
-        logger.error(f"Error opening image {path}: {e}")
-        raise
-# To be done later: Google Cloud Speech-to-Text (Chirp) for better accuracy with local accents.
-def audio_to_text(path):
-    try:
-        r = sr.Recognizer()
-        with sr.AudioFile(path) as source:
-            audio = r.record(source)
-        recognize_google = getattr(r, "recognize_google", None)
-        if not callable(recognize_google):
-            raise RuntimeError("SpeechRecognition Google recognizer is unavailable")
-        return recognize_google(audio)
-    except sr.UnknownValueError:
-        logger.error(f"Could not understand audio from {path}")
-        raise ValueError("Audio could not be transcribed")
-    except sr.RequestError as e:
-        logger.error(f"Error accessing Google Speech Recognition API: {e}")
-        raise
-    except Exception as e:
-        logger.error(f"Error processing audio {path}: {e}")
-        raise
-# To be done later: Google Document AI—it handles both "digital" and "scanned" PDFs perfectly.
-def pdf_to_text(path):
-    try:
-        text = ""
-        with pdfplumber.open(path) as pdf:
-            for page in pdf.pages:
-                text += page.extract_text() or ""
-        return text
-    except Exception as e:
-        logger.error(f"Error extracting text from pdf {path}: {e}")
-        raise
+# Gemini accepts these natively as inline data.
+_MIME_OVERRIDES = {
+    ".mp3": "audio/mp3",
+    ".wav": "audio/wav",
+    ".ogg": "audio/ogg",
+    ".flac": "audio/flac",
+    ".m4a": "audio/mp4",
+    ".aac": "audio/aac",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".bmp": "image/bmp",
+    ".pdf": "application/pdf",
+}
 
-def extract_content(path, file_type):
-    if file_type == "image":
-        return image_input(path)
 
-    elif file_type == "audio":
-        return audio_to_text(path)
+@dataclass
+class ExtractedContent:
+    """Normalized input for the AI pipeline.
 
-    elif file_type == "pdf":
-        return pdf_to_text(path)
+    `text` holds any text we could extract locally. `media` holds raw bytes for
+    inputs that must be interpreted by the multimodal model (images, audio,
+    scanned PDFs).
+    """
 
-    elif file_type == "text":
+    file_type: str
+    text: str = ""
+    media: bytes | None = None
+    mime_type: str | None = None
+    notes: list[str] = field(default_factory=list)
+
+    @property
+    def has_media(self) -> bool:
+        return self.media is not None
+
+
+def _mime_for(path: str) -> str:
+    ext = ("." + path.rsplit(".", 1)[-1]).lower() if "." in path else ""
+    return _MIME_OVERRIDES.get(ext) or mimetypes.guess_type(path)[0] or "application/octet-stream"
+
+
+def _read_bytes(path: str) -> bytes:
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def pdf_to_text(path: str) -> str:
+    text_parts = []
+    with pdfplumber.open(path) as pdf:
+        for page in pdf.pages:
+            text_parts.append(page.extract_text() or "")
+    return "\n".join(text_parts).strip()
+
+
+def extract_content(path: str, file_type: str) -> ExtractedContent:
+    if file_type in ("image", "audio"):
+        return ExtractedContent(file_type=file_type, media=_read_bytes(path), mime_type=_mime_for(path))
+
+    if file_type == "pdf":
         try:
-            with open(path, "r") as f:
-                return f.read()
+            text = pdf_to_text(path)
         except Exception as e:
-            logger.error(f"Error reading text file {path}: {e}")
-            raise
+            logger.error("Error extracting text from pdf %s: %s", path, e)
+            text = ""
+        if len(text) >= 40:
+            return ExtractedContent(file_type="pdf", text=text)
+        # Scanned / image-only PDF: let the multimodal model read it.
+        return ExtractedContent(
+            file_type="pdf", text=text, media=_read_bytes(path), mime_type="application/pdf"
+        )
 
-    else:
-        raise ValueError("Unsupported file type")
+    if file_type == "text":
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            return ExtractedContent(file_type="text", text=f.read())
+
+    raise ValueError("Unsupported file type")

@@ -1,10 +1,8 @@
+fastapi
+uvicorn[standard]
+python-multipart
 pydantic
 python-dotenv
-Pillow
 pdfplumber
-SpeechRecognition
-google-generativeai
-fastapi
-uvicorn
-python-multipart
+google-genai
 firebase-admin

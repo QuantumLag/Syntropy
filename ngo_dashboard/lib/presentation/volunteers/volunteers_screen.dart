@@ -1,17 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:syntropy/core/models/incident_model.dart';
 import 'package:syntropy/core/theme/app_colors.dart';
-import 'package:syntropy/core/constants/app_spacing.dart';
 import 'package:syntropy/core/theme/app_text_styles.dart';
-import 'package:syntropy/presentation/volunteers/widgets/volunteer_card.dart';
+import 'package:syntropy/presentation/common/ui.dart';
 
 class VolunteersScreen extends StatefulWidget {
   final List<VolunteerModel> volunteers;
-
-  const VolunteersScreen({
-    super.key,
-    required this.volunteers,
-  });
+  const VolunteersScreen({super.key, required this.volunteers});
 
   @override
   State<VolunteersScreen> createState() => _VolunteersScreenState();
@@ -19,156 +14,70 @@ class VolunteersScreen extends StatefulWidget {
 
 class _VolunteersScreenState extends State<VolunteersScreen> {
   bool _availableOnly = false;
-  late TextEditingController _searchController;
-  String _searchQuery = "";
+  String _query = "";
 
-  @override
-  void initState() {
-    super.initState();
-    _searchController = TextEditingController();
-  }
-
-  @override
-  void dispose() {
-    _searchController.dispose();
-    super.dispose();
-  }
-
-  List<VolunteerModel> get _filtered {
-    var list = widget.volunteers;
-    if (_availableOnly) {
-      list = list.where((v) => v.isAvailable).toList();
+  (String, Color) _state(VolunteerModel v) {
+    if (v.status == 'off_duty') return ("Off duty", AppColors.textMuted);
+    if (!v.isAvailable) return ("At capacity", AppColors.accentAmber);
+    if (v.activeDeployments > 0) {
+      return ("${v.activeDeployments} active", AppColors.clusterWASH);
     }
-    if (_searchQuery.isNotEmpty) {
-      list = list
-          .where((v) =>
-              v.name.toLowerCase().contains(_searchQuery.toLowerCase()) ||
-              v.skills.any((s) =>
-                  s.toLowerCase().contains(_searchQuery.toLowerCase())))
-          .toList();
-    }
-    return list;
+    return ("Available", AppColors.accentGreen);
   }
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      children: [
-        // ── Top bar
-        Container(
-          height: 64,
-          padding: EdgeInsets.symmetric(horizontal: AppSpacing.lg),
-          color: AppColors.backgroundSecondary,
-          child: Row(
-            children: [
-              Icon(
-                Icons.groups_rounded,
-                color: AppColors.accentCyan,
-                size: 20,
-              ),
-              SizedBox(width: AppSpacing.sm),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Text("Volunteer Registry", style: AppTextStyles.h3),
-                  Text(
-                    "${widget.volunteers.where((v) => v.isAvailable).length} available · "
-                    "${widget.volunteers.length} total",
-                    style: AppTextStyles.micro,
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-
-        // ── Search + filter row
-        Padding(
-          padding: EdgeInsets.all(AppSpacing.lg),
-          child: Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _searchController,
-                  style: AppTextStyles.body,
-                  onChanged: (v) => setState(() => _searchQuery = v),
-                  decoration: InputDecoration(
-                    hintText: "Search by name or skill...",
-                    prefixIcon: Icon(
-                      Icons.search,
-                      size: 18,
-                      color: AppColors.textMuted,
-                    ),
-                    suffixIcon: _searchQuery.isNotEmpty
-                        ? IconButton(
-                            onPressed: () {
-                              _searchController.clear();
-                              setState(() => _searchQuery = "");
-                            },
-                            icon: Icon(
-                              Icons.close,
-                              size: 16,
-                              color: AppColors.textMuted,
-                            ),
-                          )
-                        : null,
-                  ),
-                ),
-              ),
-              SizedBox(width: AppSpacing.md),
-              Row(
-                children: [
-                  Text(
-                    "Available only",
-                    style: AppTextStyles.bodySmall,
-                  ),
-                  SizedBox(width: AppSpacing.sm),
-                  Switch(
-                    value: _availableOnly,
-                    onChanged: (v) => setState(() => _availableOnly = v),
-                    activeThumbColor: AppColors.accentCyan,
-                    inactiveTrackColor: AppColors.backgroundTertiary,
-                    inactiveThumbColor: AppColors.textMuted,
-                  ),
-                ],
+    final q = _query.toLowerCase();
+    final shown = widget.volunteers
+        .where((v) =>
+            (!_availableOnly || v.isAvailable) &&
+            [v.name, v.specialty, v.area].any((s) => (s ?? '').toLowerCase().contains(q)))
+        .toList();
+    final available = widget.volunteers.where((v) => v.isAvailable).length;
+    return ListView(padding: const EdgeInsets.all(24), children: [
+      Text("Volunteers", style: AppTextStyles.h1),
+      const SizedBox(height: 4),
+      Text("$available of ${widget.volunteers.length} can take a mission now",
+          style: AppTextStyles.bodySmall),
+      const SizedBox(height: 16),
+      TextField(
+        onChanged: (v) => setState(() => _query = v),
+        decoration: const InputDecoration(
+            hintText: "Search by name, skill or area",
+            prefixIcon: Icon(Icons.search, color: AppColors.textMuted)),
+      ),
+      const SizedBox(height: 12),
+      Align(
+        alignment: Alignment.centerLeft,
+        child: FilterChip(
+            label: const Text("Available only"),
+            selected: _availableOnly,
+            onSelected: (v) => setState(() => _availableOnly = v)),
+      ),
+      const SizedBox(height: 16),
+      if (shown.isEmpty)
+        const EmptyState(
+            icon: Icons.person_search_outlined,
+            title: "No volunteers found",
+            message: "Try a different search.")
+      else
+        Panel(
+          padding: EdgeInsets.zero,
+          child: Column(children: [
+            for (final (k, v) in shown.indexed) ...[
+              if (k > 0) const Divider(indent: 72),
+              ListTile(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                leading: Avatar(v.initials),
+                title: Text(v.name, style: AppTextStyles.title),
+                subtitle: Text(
+                    [?v.specialty, ?v.area, "${v.missionsCompleted} missions done"].join(" · "),
+                    style: AppTextStyles.caption),
+                trailing: Tag(_state(v).$1, color: _state(v).$2),
               ),
             ],
-          ),
+          ]),
         ),
-
-        Divider(height: 1, color: AppColors.borderSubtle),
-
-        // ── Volunteer list
-        Expanded(
-          child: _filtered.isEmpty
-              ? Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        Icons.person_search_outlined,
-                        size: 40,
-                        color: AppColors.textMuted,
-                      ),
-                      SizedBox(height: AppSpacing.md),
-                      Text(
-                        "No volunteers match",
-                        style: AppTextStyles.body.copyWith(
-                          color: AppColors.textMuted,
-                        ),
-                      ),
-                    ],
-                  ),
-                )
-              : ListView.builder(
-                  padding: EdgeInsets.all(AppSpacing.lg),
-                  itemCount: _filtered.length,
-                  itemBuilder: (_, i) =>
-                      VolunteerListCard(volunteer: _filtered[i]),
-                ),
-        ),
-      ],
-    );
+    ]);
   }
 }

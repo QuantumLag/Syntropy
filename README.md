@@ -170,61 +170,94 @@ ngo-ai-platform/
 
 ---
 
-## ⚙️ Setup Instructions
+## ⚙️ Setup & Running
 
-### 1. Clone the repository
+**Prerequisites:** Python 3.11+ and the Flutter SDK (for the web dashboard).
 
-```
-git clone <repo-url>
-cd ngo-ai-platform
-```
+### Quick start (Windows)
 
----
-
-### 2. Install dependencies
-
-```
-pip install -r requirements.txt
+```powershell
+.\start.ps1             # first run sets everything up, then starts the server
+.\start.ps1 -Build      # rebuild the web app first
+.\start.ps1 -BuildApk   # rebuild the Android app first
+.\start.ps1 -Public     # also reachable from anywhere over HTTPS (needs cloudflared)
 ```
 
----
+One address serves everything: http://localhost:8000. Your account decides what you see.
+Demo accounts: `coordinator` / `syntropy2024`, volunteers `rahul`, `sara`, `meera`… / `field2024`.
 
-### 3. Add environment variables
+### Volunteers on phones
 
-Create a `.env` file:
+1. Start the server on a computer on the same Wi-Fi. If phones can't connect, allow port 8000
+   through Windows Firewall; `start.ps1` prints the command.
+2. In the dashboard open **Settings** and scan the QR code with the phone. It opens `/get`.
+3. **Android:** install the app from that page. **iPhone:** use the page in Safari.
 
+| | Works offline once open | Opens with no connection |
+|---|---|---|
+| Android app | Yes | Yes |
+| Browser over HTTPS (`-Public` or a hosted server) | Yes | Yes |
+| Browser over plain `http://` on Wi-Fi | Yes | No, browsers require HTTPS for this |
+
+### Working without signal
+
+- Missions, briefs, team phone numbers and nearby incidents are saved on the phone at every refresh.
+- Reports (text, photo or file, with GPS) and mission updates are written to the phone first, then sent
+  oldest first when the server is reachable. They survive closing the app or restarting the phone.
+- Every item has an id the server remembers, so a retry is never counted twice, and it keeps the time it
+  happened in the field.
+- With no signal for days: **Profile → Waiting to send → Save as file**, carry the file by USB or
+  Bluetooth, and a coordinator uses **Files → Import from volunteer**.
+- Sending happens while the app is open. Android does not send in the background yet.
+
+### Manual start
+
+```bash
+python -m venv .venv
+.venv/Scripts/pip install -r requirements.txt          # (Linux/macOS: .venv/bin/pip)
+.venv/Scripts/python -m uvicorn app.main:app --port 8000
+
+cd ngo_dashboard
+flutter pub get
+flutter build web                                      # served by the backend at http://localhost:8000
+# or: flutter run -d chrome --dart-define=API_BASE=http://localhost:8000
 ```
-GEMINI_API_KEY=your_api_key
-```
 
----
+> **Windows note:** if your Flutter SDK path contains a space (e.g. `C:\Users\First Last\flutter`),
+> `flutter build web` fails in a native-asset build hook. Run Flutter via the 8.3 short path
+> (`C:\Users\FIRSTL~1\flutter\bin\flutter.bat`) — `start.ps1` does this automatically.
 
-### 4. Firebase Setup
+### Configuration (`.env`, see `.env.example`)
 
-* Download Firebase service account key
-* Place it as:
+| Variable | Purpose |
+|---|---|
+| `GEMINI_API_KEY` | Google AI Studio key. Without a working key the app runs in **offline mode** (keyword-based scoring; images/audio can't be transcribed). |
+| `GEMINI_MODEL` | Defaults to `gemini-2.5-flash-lite`. |
+| `NGO_MISSION` | `Emergency` boosts WASH/Health priority ×1.2. |
+| `COORDINATOR_PASSWORD`, `VOLUNTEER_PASSWORD` | Replace the public demo passwords. Required for `-Public`. All volunteers share one password for now. |
+| `PUBLIC_URL` | Address phones use when the server is hosted publicly. |
+| `FIREBASE_KEY_PATH` | Service-account JSON (default `firebase_key.json`). **Optional** — without it data is stored in `data/local_db.json`, seeded with demo incidents and volunteers. Delete that file to reset. |
+| `FIREBASE_STORAGE_BUCKET` | Optional; also copy raw uploads to Firebase Storage. |
 
-```
-firebase_key.json
-```
+The dashboard's **Settings** tab shows which datastore and AI mode are active.
 
----
+### API overview
 
-### 5. Run the server
+All data endpoints need `Authorization: Bearer <token>` from `/auth/login`.
 
-```
-uvicorn app.main:app --reload
-```
-
----
-
-### 6. Test API
-
-Open:
-
-```
-http://127.0.0.1:8000/docs
-```
+| Method | Path | Description |
+|---|---|---|
+| POST | `/auth/login` | `{"username", "password"}` → role and a 30-day token |
+| POST | `/process` | Upload a field file (image / audio / pdf / txt) + optional `location`, `reported_by`, `notes`, `client_id`, `captured_at`, `latitude`, `longitude` → AI-scored report |
+| GET | `/reports` | All reports, highest priority first |
+| GET | `/reports/{id}/briefing` | Volunteer matching (1 lead + 2 support) + AI strategic briefing (cached; `?refresh=true`) |
+| POST | `/reports/{id}/deploy` | Deploy a team (`{"volunteer_ids": [...]}`) |
+| POST | `/reports/{id}/status` | `pending_review` / `deployed` / `resolved` |
+| POST | `/reports/{id}/updates` | Volunteer progress and notes; safe to retry with the same `client_id` |
+| POST | `/sync/bundle` | Import a file of unsent work from a volunteer's phone |
+| GET | `/volunteers` | Volunteer registry |
+| GET | `/files/search?query=` · `/files/{id}/download` | Raw-file vault |
+| GET | `/health` | Datastore + AI status |
 
 ---
 

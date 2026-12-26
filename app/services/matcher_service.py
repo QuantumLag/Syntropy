@@ -3,7 +3,6 @@ import math
 import random
 from pathlib import Path
 
-from app.services.ai_services import generate_deployment_strategy
 from app.services.firebase_service import get_db
 
 BANGALORE_LAT = 12.9716
@@ -25,6 +24,9 @@ def _cluster_specialty_match(cluster: str, specialty: str) -> bool:
 
 	aliases = {
 		"wash": ["wash", "water", "sanitation", "hygiene"],
+		"logistics": ["logistics", "supply", "driver", "transport"],
+		"shelter": ["shelter", "construction", "engineer"],
+		"food security": ["food", "nutrition"],
 		"health": ["health", "medicine", "medical", "doctor", "nurse", "emergency"],
 		"protection": ["protection", "safety", "security"],
 		"education": ["education", "teacher", "learning"],
@@ -69,7 +71,7 @@ def _load_volunteer_roster() -> list[dict]:
 	try:
 		docs = db.collection("volunteers").stream()
 		for doc in docs:
-			volunteers.append(doc.to_dict())
+			volunteers.append({**(doc.to_dict() or {}), "id": doc.id})
 	except Exception as e:
 		print(f"Failed to load volunteers from Firestore: {e}")
 	
@@ -95,12 +97,13 @@ def get_strategic_matches(incident_id: str, incident: dict = None) -> dict:
 		
 	incident["id"] = incident_id
 
+	had_coords = _to_float(incident.get("latitude")) is not None and _to_float(incident.get("longitude")) is not None
 	incident_lat, incident_lng = _ensure_coords(incident, BANGALORE_LAT, BANGALORE_LNG, seed=f"incident-{incident_id}")
 	incident["latitude"] = incident_lat
 	incident["longitude"] = incident_lng
 
 	# Backfill coordinates for future realtime stream consumption, skip for demo.
-	if not incident_id.startswith("demo-"):
+	if not had_coords and not incident_id.startswith("demo-"):
 		db = get_db()
 		report_ref = db.collection("reports").document(incident_id)
 		report_ref.update({"latitude": incident_lat, "longitude": incident_lng})
@@ -110,17 +113,20 @@ def get_strategic_matches(incident_id: str, incident: dict = None) -> dict:
 
 	# Step 1: Cluster Filter & Workload Filter
 	filtered = []
+	volunteers = [v for v in volunteers if v.get("status") != "off_duty"]
 	for v in volunteers:
-		active = v.get("active_missions", 0)
+		active = v.get("active_missions") or 0
 		if active > 2:
 			continue  # Skip overloaded volunteers
 		if _cluster_specialty_match(incident_cluster, v.get("specialty", "")):
 			filtered.append(v)
 			
-	if not filtered:
-		# Fall back to "General" specialty or anyone under workload limit
+	if len(filtered) < 3:
+		# Top up with any other volunteer under the workload limit so a full
+		# 1 lead + 2 support team can be proposed.
 		for v in volunteers:
-			if v.get("active_missions", 0) <= 2:
+			if v not in filtered and (v.get("active_missions") or 0) <= 2:
+				v = {**v, "cross_cluster": True}
 				filtered.append(v)
 
 	# Step 2: Proximity Sort
@@ -138,7 +144,8 @@ def get_strategic_matches(incident_id: str, incident: dict = None) -> dict:
 			}
 		)
 
-	sorted_matches = sorted(scored, key=lambda x: x["distance_km"])
+	# Specialists first, then nearest.
+	sorted_matches = sorted(scored, key=lambda x: (bool(x.get("cross_cluster")), x["distance_km"]))
 	
 	# Step 3: Team Assignment Logic (1 Lead + 2 Support)
 	top_matches = []
@@ -163,15 +170,7 @@ def get_strategic_matches(incident_id: str, incident: dict = None) -> dict:
 	if top_matches and not lead_assigned:
 		top_matches[0]["team_role"] = "Lead"
 
-	# Step 4: Intelligence
-	strategy_text = generate_deployment_strategy(
-		incident=incident,
-		matched_volunteers=top_matches,
-		gap_analysis=incident.get("gap_analysis", ""),
-	)
-
 	return {
 		"incident": incident,
-		"strategy_text": strategy_text,
 		"matched_volunteers": top_matches,
 	}

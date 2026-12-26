@@ -1,11 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
-import '../../../core/theme/app_colors.dart';
-import '../../../core/theme/app_text_styles.dart';
-import '../../../core/constants/app_spacing.dart';
+import 'package:syntropy/core/theme/app_colors.dart';
+import 'package:syntropy/core/theme/app_text_styles.dart';
+import 'package:syntropy/core/constants/app_spacing.dart';
 
 class UploadZone extends StatefulWidget {
-  final ValueChanged<String> onFileSelected;
+  /// Called with the picked file (bytes loaded), or null when it is removed.
+  final ValueChanged<PlatformFile?> onFileSelected;
 
   const UploadZone({
     super.key,
@@ -21,8 +22,16 @@ class _UploadZoneState extends State<UploadZone> {
   String? _selectedFileSize;
 
   Future<void> _pickFile() async {
-    final result = await FilePicker.platform.pickFiles();
-    if (result != null) {
+    final result = await FilePicker.platform.pickFiles(
+      withData: true,
+      type: FileType.custom,
+      allowedExtensions: const [
+        'jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp',
+        'mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac',
+        'pdf', 'txt', 'md', 'csv',
+      ],
+    );
+    if (result != null && result.files.isNotEmpty) {
       final file = result.files.single;
       setState(() {
         _selectedFileName = file.name;
@@ -31,7 +40,7 @@ class _UploadZoneState extends State<UploadZone> {
             ? "${(bytes / 1024 / 1024).toStringAsFixed(1)} MB"
             : "${(bytes / 1024).toStringAsFixed(0)} KB";
       });
-      widget.onFileSelected(file.name);
+      widget.onFileSelected(file);
     }
   }
 
@@ -58,10 +67,13 @@ class _UploadZoneState extends State<UploadZone> {
             ? _SelectedFileDisplay(
                 name: _selectedFileName!,
                 size: _selectedFileSize ?? "",
-                onRemove: () => setState(() {
-                  _selectedFileName = null;
-                  _selectedFileSize = null;
-                }),
+                onRemove: () {
+                  setState(() {
+                    _selectedFileName = null;
+                    _selectedFileSize = null;
+                  });
+                  widget.onFileSelected(null);
+                },
               )
             : const _EmptyDropZone(),
       ),
@@ -70,7 +82,7 @@ class _UploadZoneState extends State<UploadZone> {
 }
 
 class _EmptyDropZone extends StatelessWidget {
-  const _EmptyDropZone({super.key});
+  const _EmptyDropZone();
 
   @override
   Widget build(BuildContext context) {
@@ -85,32 +97,11 @@ class _EmptyDropZone extends StatelessWidget {
           ),
           SizedBox(height: AppSpacing.sm),
           Text(
-            "Tap to browse files",
-            style: AppTextStyles.body.copyWith(
-              color: AppColors.textMuted,
-            ),
+            "Choose a file",
+            style: AppTextStyles.title,
           ),
-          SizedBox(height: AppSpacing.sm),
-          Wrap(
-            spacing: 6,
-            children: ["JPG", "PNG", "PDF", "MP3", "TXT"]
-                .map((ext) => Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 3,
-                  ),
-                  decoration: BoxDecoration(
-                    color: AppColors.backgroundPrimary,
-                    borderRadius: BorderRadius.circular(4),
-                    border: Border.all(color: AppColors.borderSubtle),
-                  ),
-                  child: Text(
-                    ext,
-                    style: AppTextStyles.micro,
-                  ),
-                ))
-                .toList(),
-          ),
+          const SizedBox(height: 2),
+          Text("Photo, audio, PDF or text, up to 20 MB", style: AppTextStyles.caption),
         ],
       ),
     );
@@ -123,7 +114,6 @@ class _SelectedFileDisplay extends StatelessWidget {
   final VoidCallback onRemove;
 
   const _SelectedFileDisplay({
-    super.key,
     required this.name,
     required this.size,
     required this.onRemove,

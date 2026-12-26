@@ -19,37 +19,32 @@
 
   <meta charset="UTF-8">
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
-  <meta name="description" content="A new Flutter project.">
+  <meta name="description" content="Missions and field reports for NGO teams.">
 
   <!-- iOS meta tags & icons -->
   <meta name="mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black">
-  <meta name="apple-mobile-web-app-title" content="ngo_dashboard">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="theme-color" content="#0B5C55">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Syntropy">
   <link rel="apple-touch-icon" href="icons/Icon-192.png">
 
   <!-- Favicon -->
   <link rel="icon" type="image/png" href="favicon.png" />
 
-  <title>ngo_dashboard</title>
+  <title>Syntropy</title>
   <link rel="manifest" href="manifest.json">
-  <script
-    src="https://maps.googleapis.com/maps/api/js?key=AIzaSyAB61EOQ42jbO4lt0KOWUkwIRMn8-RfnFM&callback=initMap"></script>
-  <!-- 
-    IMPORTANT: If you see 'ApiNotActivatedMapError' in the console, 
-    ensure that 'Maps JavaScript API' is enabled in your Google Cloud Console 
-    for the project associated with the API key above.
-  -->
 </head>
 
-<body>
-  <!--
-    You can customize the "flutter_bootstrap.js" script.
-    This is useful to provide a custom configuration to the Flutter loader
-    or to give the user feedback during the initialization process.
-
-    For more details:
-    * https://docs.flutter.dev/platform-integration/web/initialization
-  -->
+<body style="margin:0;background:#fff">
+  <img id="splash" src="icons/Icon-192.png" alt="Loading Syntropy" width="72" height="72"
+    style="position:fixed;left:50%;top:50%;margin:-36px 0 0 -36px">
+  <script>
+    addEventListener("flutter-first-frame", () => document.getElementById("splash").remove());
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
+    // Ask the browser not to clear unsent reports when storage runs low.
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
+  </script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 

@@ -1,14 +1,20 @@
 import json
 import logging
-from importlib import import_module
+import threading
 from typing import Any
 
 from app.config import GEMINI_API_KEY, MODEL_NAME
+from app.services.extractor import ExtractedContent
 from app.utils.reference_loader import get_cluster_standard, load_few_shot_examples
 
 logger = logging.getLogger(__name__)
 
 VALID_CLUSTERS = ["WASH", "Education", "Health", "Protection"]
+
+
+class AIUnavailableError(RuntimeError):
+    """Raised when Gemini cannot be reached (no key, bad key, quota, network)."""
+
 
 _CLASSIFY_PROMPT = """\
 You are a humanitarian aid classification engine.
@@ -46,10 +52,11 @@ Using the calibration examples as a reference scale, extract FOUR scores (each 0
   - vulnerability: How vulnerable is the affected population?
   - certainty    : How certain / well-evidenced is the information in the report?
 
-Also provide a 1-sentence gap_analysis identifying the most critical unmet need.
+Also provide:
+  - gap_analysis: 1 sentence identifying the most critical unmet need.
+  - priority_reasoning: 1-2 sentences explaining why the scores are what they are.
 
-CRITICAL INSTRUCTION: Return ONLY a raw JSON object. Do not use Markdown formatting or backticks.
-The output must start with '{{' and end with '}}'. Example structure:
+Return ONLY a raw JSON object with this structure:
 
 {{
   "cluster": "<cluster name>",
@@ -57,12 +64,15 @@ The output must start with '{{' and end with '}}'. Example structure:
   "urgency": <0-10>,
   "vulnerability": <0-10>,
   "certainty": <0-10>,
-  "gap_analysis": "<one sentence>"
+  "gap_analysis": "<one sentence>",
+  "priority_reasoning": "<one or two sentences>"
 }}
 """
 
+_EXTRACTION_PROMPT = """\
+You are processing a raw NGO field report. The input may be typed text, a photo of
+handwritten notes or a damaged site, a voice recording, or a document.
 
-_LEGACY_EXTRACTION_PROMPT = """\
 Analyze the input and extract key metrics. Focus strictly on Extraction and Categorization.
 
 Output MUST be valid JSON matching this schema:
@@ -71,94 +81,138 @@ Output MUST be valid JSON matching this schema:
     "category": "string",
     "field_observations": {},
     "raw_transcription": "string",
-    "context": "string"
+    "context": "string",
+    "latitude": number or null,
+    "longitude": number or null
 }
 
 Rules:
-- Group any non-core data into "field_observations" as key-value pairs.
-- If no extra data exists, set "field_observations" to {}.
+- "raw_transcription": a faithful transcription of any text/speech in the input. If the
+  input is a photo with no text, write a factual description of what the photo shows.
+- Group any non-core data (people affected, time elapsed, resources seen...) into
+  "field_observations" as key-value pairs. If none, set it to {}.
+- "latitude"/"longitude": approximate coordinates of the location ONLY if it is a
+  recognizable real place (city, landmark, neighbourhood); otherwise null.
 - Use "Not clear" for any missing mandatory string fields.
 - Return ONLY the JSON object.
 """
 
 
-def _call_gemini(prompt: str, json_mode: bool = False) -> str:
+# ---------------------------------------------------------------------------
+# Gemini transport
+# ---------------------------------------------------------------------------
+_client = None
+_client_lock = threading.Lock()
+_last_error: str | None = None
+
+
+def ai_status() -> dict:
+    """Reports whether the last Gemini call succeeded (for /health)."""
     if not GEMINI_API_KEY:
-        raise ValueError("GEMINI_API_KEY is not set")
+        return {"ai": "offline-heuristic", "ai_error": "GEMINI_API_KEY is not set"}
+    if _last_error:
+        return {"ai": "offline-heuristic", "ai_error": _last_error}
+    return {"ai": "gemini", "ai_error": None}
 
-    legacy = _load_legacy_sdk()
-    if legacy is not None:
-        configure = getattr(legacy, "configure")
-        model_class = getattr(legacy, "GenerativeModel")
-        configure(api_key=GEMINI_API_KEY)
-        generation_config = {"response_mime_type": "application/json"} if json_mode else {}
-        model = model_class(MODEL_NAME, generation_config=generation_config)
-        return model.generate_content(prompt).text
 
-    from google import genai as google_genai
+def _get_client():
+    global _client
+    # Without the lock, simultaneous first requests each make a client, and the
+    # discarded ones are closed while still in use.
+    with _client_lock:
+        if _client is None:
+            from google import genai
+            from google.genai import types
+
+            # JSON mode is only offered on v1beta.
+            _client = genai.Client(
+                api_key=GEMINI_API_KEY, http_options=types.HttpOptions(api_version="v1beta")
+            )
+        return _client
+
+
+def _call_gemini(contents: Any, json_mode: bool = False) -> str:
+    """Call Gemini. `contents` is a prompt string or a list of strings / Parts."""
+    if not GEMINI_API_KEY:
+        raise AIUnavailableError("GEMINI_API_KEY is not set")
+
     from google.genai import types
 
-    client = google_genai.Client(api_key=GEMINI_API_KEY)
-    config = types.GenerateContentConfig(
-        response_mime_type="application/json"
-    ) if json_mode else None
-    response = client.models.generate_content(
-        model=MODEL_NAME,
-        contents=prompt,
-        config=config,
-    )
+    global _last_error
+    config = types.GenerateContentConfig(response_mime_type="application/json") if json_mode else None
+    try:
+        response = _get_client().models.generate_content(
+            model=MODEL_NAME, contents=contents, config=config
+        )
+    except Exception as exc:  # network, auth, quota, model errors
+        _last_error = str(exc)[:300]
+        raise AIUnavailableError(f"Gemini request failed: {exc}") from exc
+    _last_error = None
     return response.text or ""
 
 
-def _load_legacy_sdk() -> Any | None:
-    try:
-        module = import_module("google.generativeai")
-    except ModuleNotFoundError:
-        return None
-    if hasattr(module, "configure") and hasattr(module, "GenerativeModel"):
-        return module
-    return None
+def _media_part(content: ExtractedContent):
+    from google.genai import types
+
+    return types.Part.from_bytes(data=content.media, mime_type=content.mime_type)
 
 
-def classify_report(report_text: str) -> str:
-    prompt = _CLASSIFY_PROMPT.format(report_text=report_text)
-    try:
-        raw = _call_gemini(prompt).strip().strip(".,;:!? \n").title()
-        for valid in VALID_CLUSTERS:
-            if valid.upper() == raw.upper():
-                return valid
-        logger.warning("Unexpected cluster '%s'. Defaulting to 'Health'.", raw)
-        return "Health"
-    except Exception as exc:
-        logger.error("classify_report failed: %s", exc)
-        return "Health"
-
-
-def rag_assess_report(report_text: str, cluster: str) -> dict:
-    cluster_standard = get_cluster_standard(cluster)
-    few_shot_examples = load_few_shot_examples()
-
-    prompt = _RAG_ASSESSMENT_PROMPT.format(
-        cluster_standard=json.dumps(cluster_standard, indent=2),
-        few_shot_examples=json.dumps(few_shot_examples, indent=2),
-        report_text=report_text,
-    )
-
-    raw = _call_gemini(prompt, json_mode=True)
-    text = raw.strip()
+def _parse_json(raw: str) -> dict:
+    text = (raw or "").strip()
     if text.startswith("```"):
         text = "\n".join(l for l in text.splitlines() if not l.strip().startswith("```")).strip()
-
     try:
         data = json.loads(text)
     except json.JSONDecodeError:
         start, end = text.find("{"), text.rfind("}")
-        if start != -1 and end > start:
-            data = json.loads(text[start: end + 1])
-        else:
-            raise ValueError(f"RAG assessment returned non-JSON: {raw[:200]}")
+        if start == -1 or end <= start:
+            raise ValueError(f"AI returned non-JSON: {raw[:200]}")
+        data = json.loads(text[start : end + 1])
+    if isinstance(data, list) and data and isinstance(data[0], dict):
+        data = data[0]
+    if not isinstance(data, dict):
+        raise ValueError("AI response must be a JSON object")
+    return data
 
-    data.setdefault("cluster", cluster)
+
+# ---------------------------------------------------------------------------
+# Pipeline steps
+# ---------------------------------------------------------------------------
+def generate_response(content: ExtractedContent, extra_context: str = "") -> str:
+    """Step 1 — extraction. Works for text and for media (image/audio/scanned PDF)."""
+    prompt = _EXTRACTION_PROMPT
+    if extra_context:
+        prompt += f"\n\nADDITIONAL CONTEXT FROM THE UPLOADER:\n{extra_context}"
+    if content.has_media:
+        parts = [prompt]
+        if content.text:
+            parts.append("TEXT EXTRACTED SO FAR:\n" + content.text)
+        parts.append(_media_part(content))
+        return _call_gemini(parts, json_mode=True)
+    return _call_gemini(prompt + "\n\nINPUT:\n" + content.text, json_mode=True)
+
+
+def classify_report(report_text: str) -> str:
+    raw = _call_gemini(_CLASSIFY_PROMPT.format(report_text=report_text))
+    raw = raw.strip().strip(".,;:!? \n`*")
+    for valid in VALID_CLUSTERS:
+        if valid.upper() == raw.upper():
+            return valid
+    for valid in VALID_CLUSTERS:  # tolerate "Cluster: WASH" etc.
+        if valid.upper() in raw.upper():
+            return valid
+    logger.warning("Unexpected cluster '%s'. Defaulting to 'Health'.", raw)
+    return "Health"
+
+
+def rag_assess_report(report_text: str, cluster: str) -> dict:
+    prompt = _RAG_ASSESSMENT_PROMPT.format(
+        cluster_standard=json.dumps(get_cluster_standard(cluster), indent=2),
+        few_shot_examples=json.dumps(load_few_shot_examples(), indent=2),
+        report_text=report_text,
+    )
+    data = _parse_json(_call_gemini(prompt, json_mode=True))
+    data["cluster"] = cluster if data.get("cluster") not in VALID_CLUSTERS else data["cluster"]
     return data
 
 
@@ -170,53 +224,42 @@ def hybrid_rag_pipeline(report_text: str) -> dict:
     return rag_result
 
 
-def generate_response(content) -> str:
-    return _call_gemini(_LEGACY_EXTRACTION_PROMPT + "\n\nINPUT:\n" + str(content), json_mode=True)
+def generate_strategic_brief(report_data: dict, team: list[dict]) -> dict:
+    """One call that produces the briefing shown in the dashboard's detail drawer."""
+    slim_report = {
+        k: report_data.get(k)
+        for k in (
+            "location", "category", "un_cluster", "raw_transcription", "context",
+            "gap_analysis", "priority_score", "priority_breakdown", "field_observations",
+        )
+    }
+    slim_team = [
+        {k: v.get(k) for k in ("name", "specialty", "experience_level", "distance_km", "team_role", "available_assets")}
+        for v in team
+    ]
+    prompt = f"""
+You are a Strategic NGO Coordinator reviewing a prioritized field incident.
 
+INCIDENT:
+{json.dumps(slim_report, default=str, indent=2)}
 
-def generate_strategic_brief(report_data: dict, volunteers: list) -> str:
-    briefing_prompt = f"""
-    As a Strategic NGO Coordinator, review this prioritized report and the list of available volunteers.
+PROPOSED TEAM (ordered by proximity, with assigned roles):
+{json.dumps(slim_team, default=str, indent=2)}
 
-    REPORT DATA:
-    {report_data}
+Return ONLY a JSON object:
+{{
+  "actions": ["<immediate action 1>", "<immediate action 2>", "<immediate action 3>"],
+  "resource_gaps": "<1-2 sentences on critical missing resources or skills>",
+  "deployment_strategy": "<max 80 words: who goes first and why, referencing distance, specialty fit and assets; sequencing for the team>"
+}}
 
-    AVAILABLE VOLUNTEERS:
-    {volunteers}
-
-    Provide a professional briefing covering:
-    1. Resource Gaps: What critical resources or skills are missing for this specific incident?
-    2. Recommended Volunteer Matches: Which specific volunteers from the list are best suited for this, and why?
-    3. Immediate Next Steps for the Admin: What are the first 3 actions the admin should take?
-
-    Constraints:
-    - Use ONLY the data provided above.
-    - Be concise and actionable.
-    """
-    return _call_gemini(briefing_prompt)
-
-
-def generate_deployment_strategy(incident: dict, matched_volunteers: list[dict], gap_analysis: str) -> str:
-    strategy_prompt = f"""
-    You are a humanitarian operations command coordinator.
-
-    INCIDENT:
-    {incident}
-
-    GAP ANALYSIS:
-    {gap_analysis}
-
-    TOP VOLUNTEER MATCHES (ordered by proximity):
-    {matched_volunteers}
-
-    Write a concise Deployment Strategy that:
-    1. Explains which volunteer should be assigned first and why.
-    2. References distance, specialty fit, and relevant assets.
-    3. Suggests immediate sequencing for all 3 volunteers.
-
-    Constraints:
-    - Keep it practical and actionable.
-    - Use only the provided data.
-    - Max 120 words.
-    """
-    return _call_gemini(strategy_prompt)
+Constraints: use ONLY the data provided; be concise and actionable.
+"""
+    data = _parse_json(_call_gemini(prompt, json_mode=True))
+    actions = [str(a) for a in (data.get("actions") or []) if a][:3]
+    return {
+        "actions": actions,
+        "resource_gaps": str(data.get("resource_gaps") or ""),
+        "deployment_strategy": str(data.get("deployment_strategy") or ""),
+        "source": "gemini",
+    }

@@ -37,15 +37,31 @@ def _normalize_schema(data: dict) -> dict:
     if not isinstance(data, dict):
         raise ValueError("AI response must be a JSON object")
 
+    obs = data.get("field_observations") or {}
+    if not isinstance(obs, dict):
+        obs = {"notes": obs}
+
+    def _num(v):
+        try:
+            return float(v) if v is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    lat, lng = _num(data.get("latitude")), _num(data.get("longitude"))
+    if lat is None or lng is None or not (-90 <= lat <= 90 and -180 <= lng <= 180):
+        lat = lng = None
+
     return {
-        "location":          str(data.get("location", "Not clear")),
-        "category":          str(data.get("category", "Not clear")),
-        "field_observations":data.get("field_observations", {}),
-        "raw_transcription": str(data.get("raw_transcription", "Not clear")),
-        "context":           str(data.get("context", "")),
+        "latitude":          lat,
+        "longitude":         lng,
+        "location":          str(data.get("location") or "Not clear"),
+        "category":          str(data.get("category") or "Not clear"),
+        "field_observations":obs,
+        "raw_transcription": str(data.get("raw_transcription") or "Not clear"),
+        "context":           str(data.get("context") or ""),
         "un_cluster":        data.get("un_cluster"),
         "gap_analysis":      data.get("gap_analysis"),
-        "certainty":         int(data["certainty"]) if data.get("certainty") is not None else None,
+        "certainty":         max(0, min(10, int(float(data["certainty"])))) if data.get("certainty") is not None else None,
         "priority_breakdown":data.get("priority_breakdown"),
-        "priority_score":    float(data.get("priority_score", 0.0)),
+        "priority_score":    float(data.get("priority_score") or 0.0),
     }

@@ -1,7 +1,10 @@
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import '../../../core/theme/app_colors.dart';
-import '../../../core/theme/app_text_styles.dart';
-import '../../../core/constants/app_spacing.dart';
+import 'package:syntropy/core/constants/app_spacing.dart';
+import 'package:syntropy/core/models/incident_model.dart';
+import 'package:syntropy/core/services/api_service.dart';
+import 'package:syntropy/core/theme/app_colors.dart';
+import 'package:syntropy/core/theme/app_text_styles.dart';
 import 'widgets/upload_zone.dart';
 import 'widgets/processing_pipeline.dart';
 
@@ -13,19 +16,21 @@ class UploadBottomSheet extends StatefulWidget {
 }
 
 class _UploadBottomSheetState extends State<UploadBottomSheet> {
-  String? _selectedFileName;
+  PlatformFile? _selectedFile;
   bool _isProcessing = false;
   final _locationController = TextEditingController();
   final _reportedByController = TextEditingController();
   final _notesController = TextEditingController();
-  String _selectedCluster = "Health";
+  String _selectedCluster = "Detect automatically";
   final List<String> _clusters = [
+    "Detect automatically",
     "Health",
     "WASH",
     "Food Security",
     "Protection",
     "Shelter",
-    "Logistics"
+    "Logistics",
+    "Education",
   ];
 
   @override
@@ -40,10 +45,25 @@ class _UploadBottomSheetState extends State<UploadBottomSheet> {
     setState(() => _isProcessing = true);
   }
 
+  Future<IncidentModel> _process() {
+    final file = _selectedFile!;
+    final notes = [
+      if (!_selectedCluster.startsWith("Detect")) "Suspected cluster: $_selectedCluster",
+      _notesController.text.trim(),
+    ].where((s) => s.isNotEmpty).join('\n');
+    return ApiService.processReport(
+      bytes: file.bytes!,
+      fileName: file.name,
+      location: _locationController.text.trim(),
+      reportedBy: _reportedByController.text.trim(),
+      notes: notes,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return DraggableScrollableSheet(
-      initialChildSize: 0.65,
+      initialChildSize: 0.85,
       minChildSize: 0.4,
       maxChildSize: 0.92,
       expand: false,
@@ -53,9 +73,6 @@ class _UploadBottomSheetState extends State<UploadBottomSheet> {
           borderRadius: const BorderRadius.only(
             topLeft: Radius.circular(20),
             topRight: Radius.circular(20),
-          ),
-          border: Border(
-            top: BorderSide(color: AppColors.borderSubtle, width: 1),
           ),
         ),
         child: Column(
@@ -80,18 +97,21 @@ class _UploadBottomSheetState extends State<UploadBottomSheet> {
                 padding: EdgeInsets.all(AppSpacing.lg),
                 children: [
                   // Title
-                  Text("New field report", style: AppTextStyles.h2),
+                  Text("New report", style: AppTextStyles.h1),
                   const SizedBox(height: 4),
                   Text(
-                    "Upload raw field data for AI processing",
+                    "Add a photo, voice note, PDF or text file. It is read, sorted and scored for you.",
                     style: AppTextStyles.caption,
                   ),
                   SizedBox(height: AppSpacing.xl),
 
                   // Upload zone
-                  UploadZone(
-                    onFileSelected: (name) =>
-                        setState(() => _selectedFileName = name),
+                  IgnorePointer(
+                    ignoring: _isProcessing,
+                    child: UploadZone(
+                      onFileSelected: (file) =>
+                          setState(() => _selectedFile = file),
+                    ),
                   ),
 
                   SizedBox(height: AppSpacing.xl),
@@ -101,7 +121,7 @@ class _UploadBottomSheetState extends State<UploadBottomSheet> {
                     _FormField(
                       controller: _locationController,
                       label: "Location",
-                      hint: "e.g. Sector 14, Downtown",
+                      hint: "Landmark, street or area",
                       icon: Icons.location_on_outlined,
                     ),
                     SizedBox(height: AppSpacing.md),
@@ -109,7 +129,7 @@ class _UploadBottomSheetState extends State<UploadBottomSheet> {
                     _FormField(
                       controller: _reportedByController,
                       label: "Reported by",
-                      hint: "Field worker name or ID",
+                      hint: "Name",
                       icon: Icons.person_outline,
                     ),
                     SizedBox(height: AppSpacing.md),
@@ -121,9 +141,9 @@ class _UploadBottomSheetState extends State<UploadBottomSheet> {
                         vertical: 4,
                       ),
                       decoration: BoxDecoration(
-                        color: AppColors.backgroundTertiary,
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: AppColors.borderSubtle),
+                        color: AppColors.backgroundSecondary,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: AppColors.borderDim),
                       ),
                       child: DropdownButtonHideUnderline(
                         child: DropdownButton<String>(
@@ -160,31 +180,28 @@ class _UploadBottomSheetState extends State<UploadBottomSheet> {
                       decoration: InputDecoration(
                         labelText: "Additional notes",
                         alignLabelWithHint: true,
-                        hintText: "Any additional context...",
+                        hintText: "Anything else the team should know",
                       ),
                     ),
 
                     SizedBox(height: AppSpacing.xl),
 
                     // Submit button
-                    ElevatedButton(
-                      onPressed: _selectedFileName == null
-                          ? null
-                          : _handleSubmit,
-                      child: Text(
-                        "Process Report",
-                        style: AppTextStyles.body.copyWith(
-                          color: AppColors.backgroundPrimary,
-                          fontWeight: FontWeight.w600,
-                        ),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton(
+                        onPressed: _selectedFile?.bytes == null ? null : _handleSubmit,
+                        child: const Text("Add report"),
                       ),
                     ),
 
                   ] else ...[
                     // Processing pipeline
-                    ProcessingPipeline(
-                      onComplete: () =>
-                          Navigator.of(context).pop(),
+                    ProcessingPipeline<IncidentModel>(
+                      task: _process,
+                      onComplete: (incident) =>
+                          Navigator.of(context).pop(incident),
+                      onCancel: () => setState(() => _isProcessing = false),
                     ),
                   ],
 
@@ -206,7 +223,6 @@ class _FormField extends StatelessWidget {
   final IconData icon;
 
   const _FormField({
-    super.key,
     required this.controller,
     required this.label,
     required this.hint,

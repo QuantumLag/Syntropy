@@ -1,157 +1,143 @@
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import '../../../core/theme/app_colors.dart';
-import '../../../core/theme/app_text_styles.dart';
-import '../../../core/constants/app_spacing.dart';
-import '../../../core/models/incident_model.dart';
-import 'widgets/filter_chip_row.dart';
-import 'widgets/file_grid_card.dart';
+import 'package:intl/intl.dart';
+import 'package:syntropy/core/models/incident_model.dart';
+import 'package:syntropy/core/services/api_service.dart';
+import 'package:syntropy/core/theme/app_colors.dart';
+import 'package:syntropy/core/theme/app_text_styles.dart';
+import 'package:syntropy/presentation/common/ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 class VaultScreen extends StatefulWidget {
   final List<ReportFile> files;
-
-  const VaultScreen({
-    super.key,
-    required this.files,
-  });
+  final Future<void> Function() onRefresh;
+  const VaultScreen({super.key, required this.files, required this.onRefresh});
 
   @override
   State<VaultScreen> createState() => _VaultScreenState();
 }
 
 class _VaultScreenState extends State<VaultScreen> {
-  String _activeFilter = "All";
+  static const _types = [
+    (null, "All"),
+    ("image", "Photos"),
+    ("audio", "Audio"),
+    ("pdf", "PDFs"),
+    ("form", "Notes and forms"),
+  ];
 
-  List<ReportFile> get _filteredFiles {
-    if (_activeFilter == "All") return widget.files;
-    if (_activeFilter == "Processing") {
-      return widget.files.where((f) => f.isProcessing).toList();
+  String? _type;
+  String _query = "";
+  bool _importing = false;
+
+  Future<void> _open(ReportFile f) =>
+      launchUrl(Uri.parse(ApiService.downloadUrl(f)), webOnlyWindowName: '_blank');
+
+  Future<void> _import() async {
+    final r = await FilePicker.platform.pickFiles(withData: true);
+    final f = r?.files.singleOrNull;
+    if (f?.bytes == null) return;
+    setState(() => _importing = true);
+    try {
+      final d = await ApiService.importBundle(f!.bytes!, f.name);
+      await widget.onRefresh();
+      if (!mounted) return;
+      final errors = (d['errors'] as List).cast<String>();
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text("Imported from ${d['volunteer']}"),
+          content: Text([
+            "${d['imported']} new",
+            "${d['duplicates']} already received",
+            if (errors.isNotEmpty) "${errors.length} couldn't be added:\n${errors.join('\n')}",
+          ].join("\n")),
+          actions: [FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text("Done"))],
+        ),
+      );
+    } catch (e) {
+      if (mounted) showToast(context, "$e", error: true);
+    } finally {
+      if (mounted) setState(() => _importing = false);
     }
-    final type = _activeFilter.toLowerCase()
-        .replaceAll("images", "image")
-        .replaceAll("forms", "form");
-    return widget.files.where((f) => f.fileType == type).toList();
   }
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      children: [
-        // Top bar
-        Container(
-          height: 64,
-          padding: EdgeInsets.symmetric(horizontal: AppSpacing.lg),
-          color: AppColors.backgroundSecondary,
-          child: Row(
-            children: [
-              Icon(
-                Icons.folder_open_outlined,
-                color: AppColors.accentCyan,
-                size: 20,
-              ),
-              SizedBox(width: AppSpacing.sm),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Text("NGO Vault", style: AppTextStyles.h3),
-                  Text(
-                    "${widget.files.length} files · last sync 2 min ago",
-                    style: AppTextStyles.micro,
-                  ),
-                ],
-              ),
-              const Spacer(),
-              _VaultIconButton(icon: Icons.search_outlined),
-              SizedBox(width: AppSpacing.sm),
-              _VaultIconButton(icon: Icons.grid_view_outlined),
-            ],
-          ),
-        ),
-
-        // Filter chip row
-        VaultFilterChipRow(
-          onFilterChanged: (f) => setState(() => _activeFilter = f),
-        ),
-
-        Divider(
-          height: 1,
-          color: AppColors.borderSubtle,
-        ),
-
-        // File grid
-        Expanded(
-          child: _filteredFiles.isEmpty
-              ? const _EmptyState()
-              : GridView.builder(
-                  padding: EdgeInsets.all(AppSpacing.lg),
-                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 2,
-                    crossAxisSpacing: AppSpacing.md,
-                    mainAxisSpacing: AppSpacing.md,
-                    childAspectRatio: 0.78,
-                  ),
-                  itemCount: _filteredFiles.length,
-                  itemBuilder: (_, i) =>
-                      FileGridCard(file: _filteredFiles[i]),
-                ),
-        ),
-      ],
-    );
-  }
-}
-
-class _VaultIconButton extends StatelessWidget {
-  final IconData icon;
-
-  const _VaultIconButton({
-    super.key,
-    required this.icon,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: 36,
-      height: 36,
-      decoration: BoxDecoration(
-        color: AppColors.backgroundTertiary,
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: AppColors.borderSubtle),
-      ),
-      child: Center(
-        child: Icon(
-          icon,
-          size: 18,
-          color: AppColors.textMuted,
-        ),
-      ),
-    );
-  }
-}
-
-class _EmptyState extends StatelessWidget {
-  const _EmptyState({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(
-            Icons.folder_off_outlined,
-            size: 40,
-            color: AppColors.textMuted,
-          ),
-          SizedBox(height: AppSpacing.md),
-          Text(
-            "No files match this filter",
-            style: AppTextStyles.body.copyWith(
-              color: AppColors.textMuted,
+    final files = widget.files
+        .where((f) =>
+            (_type == null || f.fileType == _type) &&
+            f.name.toLowerCase().contains(_query.toLowerCase()))
+        .toList();
+    return ListView(padding: const EdgeInsets.all(24), children: [
+      Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 16,
+          runSpacing: 12,
+          children: [
+            Text("Files", style: AppTextStyles.h1),
+            Tooltip(
+              message: "Add reports a volunteer saved to a file while they had no signal",
+              child: OutlinedButton.icon(
+                  onPressed: _importing ? null : _import,
+                  icon: const Icon(Icons.download_outlined, size: 20),
+                  label: Text(_importing ? "Importing…" : "Import from volunteer")),
             ),
-          ),
-        ],
+          ]),
+      const SizedBox(height: 16),
+      TextField(
+        onChanged: (v) => setState(() => _query = v),
+        decoration: const InputDecoration(
+            hintText: "Search files", prefixIcon: Icon(Icons.search, color: AppColors.textMuted)),
       ),
-    );
+      const SizedBox(height: 12),
+      Wrap(spacing: 8, runSpacing: 8, children: [
+        for (final (t, label) in _types)
+          ChoiceChip(
+              label: Text(label),
+              labelStyle: AppTextStyles.label
+                  .copyWith(color: t == _type ? AppColors.accent : AppColors.textSecondary),
+              selected: t == _type,
+              onSelected: (_) => setState(() => _type = t)),
+      ]),
+      const SizedBox(height: 16),
+      if (files.isEmpty)
+        const EmptyState(
+            icon: Icons.folder_off_outlined,
+            title: "No files found",
+            message: "Try a different search or file type.")
+      else
+        Panel(
+          padding: EdgeInsets.zero,
+          child: Column(children: [
+            for (final (k, f) in files.indexed) ...[
+              if (k > 0) const Divider(indent: 56),
+              ListTile(
+                onTap: () => _open(f),
+                leading: Icon(
+                    switch (f.fileType) {
+                      'image' => Icons.image_outlined,
+                      'audio' => Icons.mic_none,
+                      'pdf' => Icons.picture_as_pdf_outlined,
+                      _ => Icons.description_outlined,
+                    },
+                    color: AppColors.textMuted),
+                title: Text(f.name,
+                    maxLines: 1, overflow: TextOverflow.ellipsis, style: AppTextStyles.title),
+                subtitle: Text(
+                    [
+                      DateFormat('d MMM, HH:mm').format(f.uploadedAt),
+                      if (f.sizeBytes != null) "${(f.sizeBytes! / 1024).ceil()} KB",
+                    ].join(" · "),
+                    style: AppTextStyles.caption),
+                trailing: f.linkedIncidentId == null
+                    ? Text("Not processed", style: AppTextStyles.caption)
+                    : const Icon(Icons.open_in_new, size: 18, color: AppColors.textMuted),
+              ),
+            ],
+          ]),
+        ),
+    ]);
   }
 }
