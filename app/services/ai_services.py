@@ -5,11 +5,12 @@ from typing import Any
 
 from app.config import GEMINI_API_KEY, MODEL_NAME
 from app.services.extractor import ExtractedContent
+from app.services.matcher_service import CLUSTERS
 from app.utils.reference_loader import get_cluster_standard, load_few_shot_examples
 
 logger = logging.getLogger(__name__)
 
-VALID_CLUSTERS = ["WASH", "Education", "Health", "Protection"]
+VALID_CLUSTERS = CLUSTERS
 
 
 class AIUnavailableError(RuntimeError):
@@ -21,10 +22,13 @@ You are a humanitarian aid classification engine.
 
 Read the field report below and identify which ONE cluster it belongs to.
 You MUST choose from this list ONLY:
-  - WASH
-  - Education
-  - Health
-  - Protection
+  - WASH: drinking water, toilets, sewage, drains, garbage, polluted lakes
+  - Health: illness, injuries, medicines, clinics, disease risk
+  - Education: schools, teachers, learning materials, tuition
+  - Food Security: hunger, rations, midday meals, community kitchens
+  - Shelter: damaged or unsafe homes, people without a roof, rain protection
+  - Protection: violence, missing or trapped people, unsafe places, children or elderly at risk
+  - Logistics: blocked or broken roads, transport, power, supplies that can't be delivered
 
 Respond with ONLY the cluster name — no punctuation, no explanation.
 
@@ -91,8 +95,10 @@ Rules:
   input is a photo with no text, write a factual description of what the photo shows.
 - Group any non-core data (people affected, time elapsed, resources seen...) into
   "field_observations" as key-value pairs. If none, set it to {}.
-- "latitude"/"longitude": approximate coordinates of the location ONLY if it is a
-  recognizable real place (city, landmark, neighbourhood); otherwise null.
+- "location": the place as precisely as the input gives it, with the town, district or
+  state if stated. Never add places the input does not mention.
+- "latitude"/"longitude": ONLY if coordinates are written or spoken in the input;
+  never estimate them. Otherwise null.
 - Use "Not clear" for any missing mandatory string fields.
 - Return ONLY the JSON object.
 """
@@ -111,8 +117,24 @@ def ai_status() -> dict:
     if not GEMINI_API_KEY:
         return {"ai": "offline-heuristic", "ai_error": "GEMINI_API_KEY is not set"}
     if _last_error:
-        return {"ai": "offline-heuristic", "ai_error": _last_error}
+        e = _last_error.lower()
+        if "429" in e or "exhausted" in e:
+            text = "Gemini's usage limit is reached. It resets by itself, or add billing to the key for a higher limit."
+        elif "api key" in e or "api_key" in e or "403" in e:
+            text = "Google doesn't accept the Gemini key. Check GEMINI_API_KEY on the server."
+        elif temporary_problem():
+            text = "Gemini can't be reached right now."
+        else:
+            text = "Gemini couldn't process the last request."
+        return {"ai": "offline-heuristic", "ai_error": text}
     return {"ai": "gemini", "ai_error": None}
+
+
+def temporary_problem() -> bool:
+    """The last failure had to do with quota, the key or the connection, not with the report."""
+    e = (_last_error or "").lower()
+    return any(s in e for s in ("429", "exhausted", "quota", "500", "502", "503", "504", "unavailable", "api key",
+                                "api_key", "401", "403", "timed out", "timeout", "getaddrinfo", "connect", "ssl"))
 
 
 def _get_client():

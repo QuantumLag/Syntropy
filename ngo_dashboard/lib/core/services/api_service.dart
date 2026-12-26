@@ -65,6 +65,7 @@ class ApiService {
   /// Runs a request and records whether the server could be reached.
   static Future<dynamic> _run(Future<http.Response> request, Duration timeout,
       {bool auth = true}) async {
+    final token = Session.instance.token;
     final http.Response r;
     try {
       r = await request.timeout(timeout);
@@ -76,7 +77,8 @@ class ApiService {
     try {
       return _decode(r);
     } on ApiException catch (e) {
-      if (auth && e.isAuth) Session.instance.markExpired();
+      // A late reply to someone who has since signed out or switched says nothing about now.
+      if (auth && e.isAuth && token == Session.instance.token) Session.instance.markExpired();
       rethrow;
     }
   }
@@ -85,9 +87,10 @@ class ApiService {
       _run(client.get(_u(path, query), headers: _headers), slow ? _aiTimeout : _timeout);
 
   static Future<Map<String, dynamic>> _postJson(String path, Map<String, dynamic> body,
-      {bool auth = true}) async {
+      {bool auth = true, bool put = false}) async {
+    final send = put ? client.put : client.post;
     final d = await _run(
-        client.post(_u(path),
+        send(_u(path),
             headers: {..._headers, 'content-type': 'application/json'}, body: jsonEncode(body)),
         _timeout,
         auth: auth);
@@ -110,6 +113,17 @@ class ApiService {
   static Future<void> login(String username, String password) async => Session.instance.signIn(
       await _postJson('/auth/login', {'username': username, 'password': password}, auth: false));
 
+  /// Opens the sample data. A real session is kept aside and comes back afterwards.
+  static Future<void> openDemo({bool volunteer = false}) async => Session.instance.signIn(
+      await _postJson('/auth/demo', {'role': volunteer ? 'volunteer' : 'coordinator'}, auth: false));
+
+  /// Creates the first admin on a new server.
+  static Future<void> setUp(Map<String, String> fields) async =>
+      Session.instance.signIn(await _postJson('/auth/setup', fields, auth: false));
+
+  static Future<void> changePassword(String current, String next) async => Session.instance
+      .signIn(await _postJson('/auth/password', {'current': current, 'new': next}));
+
   static Future<Map<String, dynamic>> health() async =>
       Map<String, dynamic>.from(await getJson('/health') as Map);
 
@@ -119,27 +133,37 @@ class ApiService {
   // ── Coordinator ───────────────────────────────────────────────────────
   /// Loads the whole dashboard and keeps a copy for when the server is unreachable.
   static Future<DashboardData> fetchDashboard() async {
+    final key = _dashboardKey;
     final r = await Future.wait([
       getJson('/reports'),
       getJson('/files/search', query: {'query': ''}),
       getJson('/volunteers'),
-      getJson('/health'),
+      getJson('/system'),
+      getJson('/organisation'),
     ]);
     final j = {
       'reports': r[0],
       'files': r[1],
       'volunteers': r[2],
-      'health': r[3],
+      'system': r[3],
+      'organisation': r[4],
       'at': DateTime.now().toUtc().toIso8601String(),
     };
-    await LocalDb.writeJson(LocalDb.cache, 'dashboard', j);
+    await LocalDb.writeJson(LocalDb.cache, key, j);
     return DashboardData.fromJson(j);
   }
 
   static DashboardData? cachedDashboard() {
-    final j = LocalDb.readJson(LocalDb.cache, 'dashboard');
-    return j == null ? null : DashboardData.fromJson(j);
+    final j = LocalDb.readJson(LocalDb.cache, _dashboardKey);
+    if (j == null) return null;
+    try {
+      return DashboardData.fromJson(j);
+    } catch (_) {
+      return null; // saved by an older version of the app
+    }
   }
+
+  static String get _dashboardKey => 'dashboard:${Session.instance.workspace}';
 
   static Future<BriefingResult> fetchBriefing(String reportId, {bool refresh = false}) async =>
       BriefingResult.fromJson(Map<String, dynamic>.from(await getJson(
@@ -152,6 +176,65 @@ class ApiService {
 
   static Future<void> setStatus(String reportId, String status) =>
       _postJson('/reports/$reportId/status', {'status': status});
+
+  static Future<void> editIncident(String reportId, Map<String, dynamic> changes) =>
+      _postJson('/reports/$reportId', changes, put: true);
+
+  static Future<void> deleteIncident(String reportId) => _delete('/reports/$reportId');
+
+  /// Runs the analysis again on the original file.
+  static Future<void> analyseAgain(String reportId) => _run(
+      client.post(_u('/reports/$reportId/analyse'), headers: _headers), _aiTimeout);
+
+  static Future<void> setLocation(String reportId,
+          {String? place, double? latitude, double? longitude}) =>
+      _postJson('/reports/$reportId/location',
+          {'location': place, 'latitude': latitude, 'longitude': longitude},
+          put: true);
+
+  // Volunteer accounts. Passwords are only ever returned by the call that creates them.
+  static Future<Map<String, dynamic>> addVolunteer(Map<String, dynamic> body) =>
+      _postJson('/volunteers', body);
+
+  static Future<void> editVolunteer(String id, Map<String, dynamic> body) =>
+      _postJson('/volunteers/$id', body, put: true);
+
+  static Future<Map<String, dynamic>> resetVolunteerPassword(String id) =>
+      _postJson('/volunteers/$id/password', {});
+
+  static Future<void> removeVolunteer(String id) => _delete('/volunteers/$id');
+
+  static Future<void> _delete(String path) =>
+      _run(client.delete(_u(path), headers: _headers), _timeout);
+
+  static Future<Map<String, dynamic>> importVolunteers(List<int> bytes, String name) async =>
+      Map<String, dynamic>.from(await _upload('/volunteers/import', bytes, name) as Map);
+
+  static String get volunteerTemplateUrl => '$baseUrl/volunteers/import-template.csv';
+
+  // Administration
+  static Future<List<Map<String, dynamic>>> staff() async => _list(await getJson('/staff'), (j) => j);
+
+  static Future<Map<String, dynamic>> addStaff(String name, String username, bool admin) =>
+      _postJson('/staff', {'name': name, 'username': username, 'admin': admin});
+
+  static Future<void> setAdmin(String id, bool admin) =>
+      _postJson('/staff/$id', {'admin': admin}, put: true);
+
+  static Future<Map<String, dynamic>> resetStaffPassword(String id) =>
+      _postJson('/staff/$id/password', {});
+
+  static Future<void> removeStaff(String id) => _delete('/staff/$id');
+
+  static Future<void> saveOrganisation(Map<String, dynamic> body) =>
+      _postJson('/organisation', body, put: true);
+
+  static Future<List<Map<String, dynamic>>> activity(int limit) async =>
+      _list(await getJson('/activity', query: {'limit': '$limit'}), (j) => j);
+
+  /// A short-lived link for "incidents.csv", "volunteers.csv" or "backup.zip".
+  static Future<Uri> exportLink(String kind) async =>
+      Uri.parse('$baseUrl${(await _postJson('/exports/$kind/link', {}))['url']}');
 
   static Future<void> resetDemo() => _postJson('/admin/reset-demo', {});
 
@@ -222,6 +305,16 @@ class ApiService {
     }
   }
 
+  static String clusterName(UNCluster c) => switch (c) {
+        UNCluster.wash => 'WASH',
+        UNCluster.health => 'Health',
+        UNCluster.protection => 'Protection',
+        UNCluster.education => 'Education',
+        UNCluster.foodSecurity => 'Food Security',
+        UNCluster.shelter => 'Shelter',
+        UNCluster.logistics => 'Logistics',
+      };
+
   static PriorityLevel priorityFor(double score10) {
     if (score10 >= 8.5) return PriorityLevel.p1;
     if (score10 >= 7.0) return PriorityLevel.p2;
@@ -250,6 +343,8 @@ class ApiService {
     }
   }
 
+  static double? _numOrNull(dynamic v) => v is num ? v.toDouble() : null;
+
   static double _num(dynamic v, [double fallback = 0]) {
     if (v is num) return v.toDouble();
     return double.tryParse('${v ?? ''}') ?? fallback;
@@ -269,15 +364,6 @@ class ApiService {
     final bd = Map<String, dynamic>.from(j['priority_breakdown'] ?? {});
     final cluster = _cluster(j['un_cluster']);
     final gap = j['gap_analysis']?.toString();
-
-    // Stable pseudo-coordinates (Bangalore) until the backend backfills real ones.
-    final h = id.hashCode;
-    final lat = j['latitude'] != null
-        ? _num(j['latitude'])
-        : 12.9716 + ((h % 1000) / 1000 - 0.5) * 0.12;
-    final lng = j['longitude'] != null
-        ? _num(j['longitude'])
-        : 77.5946 + (((h ~/ 1000) % 1000) / 1000 - 0.5) * 0.12;
 
     final briefing = j['briefing'];
     List<String> actions = [];
@@ -302,8 +388,11 @@ class ApiService {
       reportedAt: DateTime.tryParse(j['created_at']?.toString() ?? '')?.toLocal() ??
           DateTime.now(),
       status: _status(j['status']?.toString()),
-      latitude: lat,
-      longitude: lng,
+      latitude: _numOrNull(j['latitude']),
+      longitude: _numOrNull(j['longitude']),
+      locationSource: j['location_source']?.toString(),
+      locationMatch: j['location_match']?.toString(),
+      locationPending: j['location_lookup'] == 'pending',
       miraScore: mira,
       severityScore: (_num(bd['severity']) * 4).clamp(0, 40).toDouble(),
       urgencyScore: (_num(bd['urgency']) * 4).clamp(0, 40).toDouble(),
@@ -322,7 +411,10 @@ class ApiService {
       ],
       reportedBy: (j['reported_by'] ?? j['context'] ?? 'Field report').toString(),
       aiMode: j['ai_mode']?.toString(),
+      analysisPending: j['analysis_pending'] == true,
+      outsideArea: j['outside_area'] == true,
       sourceFile: j['source_file']?.toString(),
+      photoUrl: j['photo_url'] == null ? null : '$baseUrl${j['photo_url']}',
       gapAnalysis: gap,
       certainty: j['certainty'] == null ? null : _num(j['certainty']),
       missionUpdates: ((j['mission_updates'] as List?) ?? [])
@@ -365,9 +457,11 @@ class ApiService {
             .map((s) => s.trim()),
         if (exp.isNotEmpty) exp,
       ],
-      latitude: _num(j['latitude'], 12.9716),
-      longitude: _num(j['longitude'], 77.5946),
-      distanceKm: _num(j['distance_km']),
+      latitude: _numOrNull(j['latitude']),
+      longitude: _numOrNull(j['longitude']),
+      distanceKm: _numOrNull(j['distance_km']),
+      locationMatch: j['location_match']?.toString(),
+      locationPending: j['location_lookup'] == 'pending',
       isAvailable: (j['status'] ?? 'available') == 'available' && active <= 2,
       activeDeployments: active.clamp(0, 3),
       isLead: j['team_role'] == 'Lead',
@@ -393,6 +487,7 @@ class ApiService {
       uploadedAt:
           DateTime.tryParse(j['timestamp']?.toString() ?? '')?.toLocal() ?? DateTime.now(),
       isProcessing: false,
+      reportId: linked,
       linkedIncidentId: linked == null
           ? null
           : 'INC-${linked.substring(0, linked.length < 6 ? linked.length : 6).toUpperCase()}',
@@ -428,16 +523,18 @@ class DashboardData {
   final List<IncidentModel> incidents;
   final List<ReportFile> files;
   final List<VolunteerModel> volunteers;
-  final Map<String, dynamic> health;
+  final Map<String, dynamic> system;
+  final Map<String, dynamic> organisation;
   final DateTime fetchedAt;
 
-  DashboardData(this.incidents, this.files, this.volunteers, this.health, this.fetchedAt);
+  DashboardData(this.incidents, this.files, this.volunteers, this.system, this.organisation, this.fetchedAt);
 
   factory DashboardData.fromJson(Map<String, dynamic> j) => DashboardData(
         ApiService._list(j['reports'], ApiService.incidentFromJson),
         ApiService._list(j['files'], ApiService.fileFromJson),
         ApiService._list(j['volunteers'], ApiService.volunteerFromJson),
-        Map<String, dynamic>.from(j['health'] as Map),
+        Map<String, dynamic>.from(j['system'] as Map),
+        Map<String, dynamic>.from(j['organisation'] as Map),
         DateTime.parse(j['at'] as String).toLocal(),
       );
 }

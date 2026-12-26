@@ -6,6 +6,8 @@ When no Firebase key is configured the backend seeds a local JSON store with
 the same data automatically, so this script is only needed for Firestore.
 """
 
+import sys
+
 import firebase_admin
 from firebase_admin import credentials, firestore
 
@@ -13,6 +15,10 @@ from app.services.demo_seed import INCIDENTS, VOLUNTEERS, apply_seed  # noqa: F4
 
 
 def run():
+    if "--wipe" not in sys.argv:
+        print("Firestore holds your real data. This DELETES it and loads the demo set.")
+        print("If you're sure: python demo_data_injector.py --wipe")
+        return
     print("Initializing Firebase...")
     try:
         if not firebase_admin._apps:

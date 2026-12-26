@@ -31,7 +31,7 @@ class SyntropyApp extends StatelessWidget {
           if (!s.isSignedIn) return const SignInScreen();
           return s.isVolunteer
               ? VolunteerPortal(key: ValueKey(s.volunteerId))
-              : const ShellLayout();
+              : ShellLayout(key: ValueKey('${s.workspace}:${s.username}'));
         },
       ),
     );

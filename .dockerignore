@@ -1,0 +1,12 @@
+*
+!app
+!reference_data
+!uploads
+uploads/raw_files
+!requirements.txt
+!ngo_dashboard
+ngo_dashboard/build
+ngo_dashboard/.dart_tool
+ngo_dashboard/android
+ngo_dashboard/windows
+**/__pycache__

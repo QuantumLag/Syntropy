@@ -1,6 +1,6 @@
 """
-Minimal, file-backed stand-in for the subset of the Firestore client API used by
-this app. It lets the backend run fully offline (no firebase_key.json needed).
+Documents in a SQLite file, behind the subset of the Firestore client API this app
+uses, so the same code runs with or without Firebase.
 
 Supported surface:
     db.collection(name).add(dict)                -> (timestamp, DocRef)
@@ -12,13 +12,17 @@ Supported surface:
 """
 
 import json
+import logging
+import sqlite3
 import threading
 import time
-from contextlib import contextmanager
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
+
+logger = logging.getLogger(__name__)
 
 _OPS = {
     "==": lambda a, b: a == b,
@@ -31,57 +35,100 @@ _OPS = {
 }
 
 
+class DamagedDatabase(RuntimeError):
+    pass
+
+
 class LocalStore:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, legacy_json: Path | None = None):
         self._path = Path(path)
+        self._path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
-        self._data: dict[str, dict[str, dict]] = {}
-        self._batching = False
-        if self._path.exists():
-            try:
-                self._data = json.loads(self._path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                self._data = {}
+        self._depth = 0
+        is_new = not self._path.exists()
+        self._db = sqlite3.connect(self._path, check_same_thread=False, isolation_level=None, timeout=15)
+        try:
+            # One file at rest (no -wal beside it), because the folder may be synced or copied.
+            self._db.execute("PRAGMA journal_mode=DELETE")
+            self._db.execute("PRAGMA synchronous=FULL")
+            ok = self._db.execute("PRAGMA quick_check").fetchone()[0] == "ok"
+        except sqlite3.DatabaseError:
+            ok = False
+        if not ok:
+            # Starting empty would hide the problem and lose track of real data.
+            self._db.close()
+            raise DamagedDatabase(
+                f"{self._path} is damaged. Restore a backup with: python -m app.manage restore <file>")
+        self._db.execute(
+            "CREATE TABLE IF NOT EXISTS docs (col TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL,"
+            " PRIMARY KEY (col, id)) WITHOUT ROWID")
+        if is_new and legacy_json and legacy_json.exists():
+            self._import_json(legacy_json)
+
+    def _import_json(self, path: Path) -> None:
+        """Bring over data from versions that kept everything in one JSON file."""
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except ValueError:
+            aside = path.with_suffix(f".unreadable-{int(time.time())}.json")
+            path.replace(aside)
+            logger.error("%s is damaged. Moved to %s; starting empty.", path, aside)
+            return
+        with self.batch():
+            for col, docs in data.items():
+                for doc_id, doc in docs.items():
+                    self._put(col, doc_id, doc)
+        path.replace(path.with_suffix(".imported.json"))
+        logger.info("Moved data from %s to %s", path.name, self._path.name)
 
     # -- internal helpers -------------------------------------------------
-    def _flush(self) -> None:
-        if self._batching:
-            return
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        payload = json.dumps(self._data, indent=2, default=str)
-        tmp = self._path.with_suffix(".tmp")
-        # Sync clients (OneDrive, Dropbox) and antivirus can briefly lock the file
-        # on Windows, so retry the atomic rename before falling back to a direct write.
-        for attempt in range(5):
-            try:
-                tmp.write_text(payload, encoding="utf-8")
-                tmp.replace(self._path)
-                return
-            except PermissionError:
-                time.sleep(0.05 * (attempt + 1))
-        self._path.write_text(payload, encoding="utf-8")
-        tmp.unlink(missing_ok=True)
+    def _read(self, col: str, doc_id: str) -> dict | None:
+        with self._lock:
+            row = self._db.execute("SELECT body FROM docs WHERE col=? AND id=?", (col, doc_id)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def _put(self, col: str, doc_id: str, data: dict) -> None:
+        self._db.execute("INSERT OR REPLACE INTO docs VALUES (?,?,?)",
+                         (col, doc_id, json.dumps(data, default=str, ensure_ascii=False)))
 
     @contextmanager
     def batch(self):
-        """Group many writes into a single flush."""
+        """All of the writes inside happen, or none of them do."""
         with self._lock:
-            self._batching = True
+            if self._depth == 0:
+                self._db.execute("BEGIN IMMEDIATE")
+            self._depth += 1
             try:
                 yield self
-            finally:
-                self._batching = False
-                self._flush()
-
-    def _col(self, name: str) -> dict[str, dict]:
-        return self._data.setdefault(name, {})
+            except BaseException:
+                self._depth -= 1
+                if self._depth == 0:
+                    self._db.execute("ROLLBACK")
+                raise
+            self._depth -= 1
+            if self._depth == 0:
+                self._db.execute("COMMIT")
 
     # -- public API ---------------------------------------------------------
     def collection(self, name: str) -> "LocalCollection":
         return LocalCollection(self, name)
 
     def is_empty(self) -> bool:
-        return not any(self._data.values())
+        with self._lock:
+            return self._db.execute("SELECT 1 FROM docs LIMIT 1").fetchone() is None
+
+    def backup_to(self, path: Path) -> None:
+        """A consistent copy, safe to take while the app is in use."""
+        with self._lock:
+            copy = sqlite3.connect(path)
+            try:
+                self._db.backup(copy)
+            finally:
+                copy.close()
+
+    def close(self) -> None:
+        with self._lock:
+            self._db.close()
 
 
 class LocalSnapshot:
@@ -95,7 +142,7 @@ class LocalSnapshot:
         return self._data is not None
 
     def to_dict(self) -> dict | None:
-        return json.loads(json.dumps(self._data, default=str)) if self._data is not None else None
+        return self._data
 
 
 class LocalDocRef:
@@ -105,30 +152,23 @@ class LocalDocRef:
         self.id = doc_id
 
     def get(self) -> LocalSnapshot:
-        with self._store._lock:
-            return LocalSnapshot(self, self._store._col(self._collection).get(self.id))
+        return LocalSnapshot(self, self._store._read(self._collection, self.id))
 
     def set(self, data: dict, merge: bool = False) -> None:
-        with self._store._lock:
-            col = self._store._col(self._collection)
-            if merge and self.id in col:
-                col[self.id].update(data)
-            else:
-                col[self.id] = dict(data)
-            self._store._flush()
+        with self._store.batch():
+            old = (self._store._read(self._collection, self.id) or {}) if merge else {}
+            self._store._put(self._collection, self.id, {**old, **data})
 
     def update(self, data: dict) -> None:
-        with self._store._lock:
-            col = self._store._col(self._collection)
-            if self.id not in col:
+        with self._store.batch():
+            old = self._store._read(self._collection, self.id)
+            if old is None:
                 raise KeyError(f"No document to update: {self._collection}/{self.id}")
-            col[self.id].update(data)
-            self._store._flush()
+            self._store._put(self._collection, self.id, {**old, **data})
 
     def delete(self) -> None:
-        with self._store._lock:
-            self._store._col(self._collection).pop(self.id, None)
-            self._store._flush()
+        with self._store.batch():
+            self._store._db.execute("DELETE FROM docs WHERE col=? AND id=?", (self._collection, self.id))
 
 
 class LocalQuery:
@@ -142,8 +182,10 @@ class LocalQuery:
 
     def stream(self) -> Iterator[LocalSnapshot]:
         with self._store._lock:
-            items = list(self._store._col(self._collection).items())
-        for doc_id, data in items:
+            rows = self._store._db.execute(
+                "SELECT id, body FROM docs WHERE col=? ORDER BY id", (self._collection,)).fetchall()
+        for doc_id, body in rows:
+            data = json.loads(body)
             if all(_OPS[op](data.get(f), v) for f, op, v in self._filters):
                 yield LocalSnapshot(LocalDocRef(self._store, self._collection, doc_id), data)
 

@@ -9,11 +9,12 @@ dashboard always looks recent.
 """
 
 from datetime import datetime, timedelta, timezone
+import os
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parents[2]
 _UPLOADS = _ROOT / "uploads"
-_SEED_FILES = _ROOT / "data" / "seed_files"
+_SEED_FILES = Path(os.getenv("DATA_DIR") or _ROOT / "data") / "seed_files"
 
 
 # ---------------------------------------------------------------------------
@@ -47,11 +48,11 @@ VOLUNTEERS = [
      ["Structural survey kit", "Shoring props"], 30, ["English", "Urdu", "Kannada"]),
     ("vol-13", "Lakshmi Nair", "Food Security / Nutrition", "Intermediate", 12.9350, 77.6100, "Koramangala",
      ["Dry ration kits (150)"], 9, ["English", "Malayalam"]),
-    ("vol-14", "Rohan Joshi", "Search & Rescue / Protection", "Expert", 12.7250, 77.2850, "Ramanagara",
+    ("vol-14", "Rohan Joshi", "Search & Rescue / Protection", "Expert", 12.9080, 77.4850, "Kengeri",
      ["Rope rescue kit", "Inflatable boat"], 19, ["English", "Marathi", "Kannada"]),
     ("vol-15", "Divya Rao", "Health / Mental Health & Psychosocial", "Intermediate", 13.0050, 77.5550, "Rajajinagar",
      ["PFA toolkit"], 8, ["English", "Kannada"]),
-    ("vol-16", "Karthik Shetty", "Education / Child Protection", "Beginner", 13.4300, 77.7250, "Chikkaballapur",
+    ("vol-16", "Karthik Shetty", "Education / Child Protection", "Beginner", 12.9560, 77.7000, "Marathahalli",
      ["Learning kits (60)"], 1, ["English", "Kannada", "Tulu"]),
 ]
 
@@ -107,11 +108,11 @@ INCIDENTS = [
         "context": "Reported by local RWAs.", "reported_by": "Bellandur RWA", "certainty": 7,
     },
     {
-        "id": "rep-hosur-border", "hours_ago": 20, "status": "pending_review",
-        "category": "Displacement", "un_cluster": "Health", "location": "Attibele Border Shelter",
-        "latitude": 12.7790, "longitude": 77.7710, "priority_score": 8.0,
+        "id": "rep-electronic-city-shelter", "hours_ago": 20, "status": "pending_review",
+        "category": "Displacement", "un_cluster": "Health", "location": "Electronic City Shelter",
+        "latitude": 12.8452, "longitude": 77.6602, "priority_score": 8.0,
         "priority_breakdown": {"severity": 8, "urgency": 8, "vulnerability": 9},
-        "raw_transcription": "Displaced families near the border are reporting a lack of medical supplies. Many elderly people are missing their insulin. Furthermore, the temporary shelter has no lighting at night, making women and children feel unsafe.",
+        "raw_transcription": "Displaced families are reporting a lack of medical supplies. Many elderly people are missing their insulin. Furthermore, the temporary shelter has no lighting at night, making women and children feel unsafe.",
         "priority_reasoning": "Insulin-dependent elderly without medication plus protection risks for women and children at night.",
         "gap_analysis": "Insulin and chronic-disease medicines are missing; shelter needs lighting for safety.",
         "field_observations": {"vulnerable_groups": "Elderly, women, children", "missing": "Insulin, lighting"},
@@ -129,17 +130,6 @@ INCIDENTS = [
         "context": "Multiple calls to emergency hotline.", "reported_by": "Emergency hotline", "certainty": 8,
     },
     {
-        "id": "rep-ramanagara-bridge", "hours_ago": 30, "status": "deployed", "team": ["vol-14", "vol-02", "vol-08"],
-        "category": "Bridge collapse", "un_cluster": "Logistics", "location": "Ramanagara River Crossing",
-        "latitude": 12.7209, "longitude": 77.2799, "priority_score": 7.2,
-        "priority_breakdown": {"severity": 7, "urgency": 8, "vulnerability": 6},
-        "raw_transcription": "Photo shows a pedestrian bridge collapsed into a fast-flowing river, villagers gathered on the bank. Three villages are cut off from the market and the health centre.",
-        "priority_reasoning": "Access to health care and supplies cut off for three villages; river crossing attempts are dangerous.",
-        "gap_analysis": "Need a safe temporary crossing and supply delivery route.",
-        "field_observations": {"villages_cut_off": "3", "river": "Fast-flowing"},
-        "context": "Photo from village panchayat member.", "reported_by": "Village panchayat", "source": "bridge", "certainty": 8,
-    },
-    {
         "id": "rep-north-blr-water", "hours_ago": 50, "status": "pending_review",
         "category": "Water scarcity", "un_cluster": "WASH", "location": "North Bangalore (Yelahanka)",
         "latitude": 13.1007, "longitude": 77.5963, "priority_score": 6.4,
@@ -149,17 +139,6 @@ INCIDENTS = [
         "gap_analysis": "Tanker schedule and 15 L/person/day supply not being met in several wards.",
         "field_observations": {"families_affected": "Entire north Bangalore", "time_elapsed": "Few days"},
         "context": "Ward volunteer form (PDF).", "reported_by": "Ward volunteer", "source": "ngo", "certainty": 5,
-    },
-    {
-        "id": "rep-chikkaballapur-school", "hours_ago": 75, "status": "pending_review",
-        "category": "School infrastructure", "un_cluster": "Education", "location": "Govt. School, Chikkaballapur",
-        "latitude": 13.4355, "longitude": 77.7315, "priority_score": 5.2,
-        "priority_breakdown": {"severity": 5, "urgency": 4, "vulnerability": 7},
-        "raw_transcription": "Request from a rural school in Chikkaballapur. We have 120 students but only 2 teachers. We are lacking basic science kits and the roof of the primary wing is leaking, making it unusable during rains.",
-        "priority_reasoning": "Learning is disrupted (1:60 teacher ratio vs 1:40 standard) but there is no immediate threat to life.",
-        "gap_analysis": "Teacher shortage and an unusable primary wing during rains.",
-        "field_observations": {"students": "120", "teachers": "2", "infrastructure": "Leaking roof"},
-        "context": "Headmaster's request letter (PDF).", "reported_by": "Headmaster", "source": "ngo4", "certainty": 9,
     },
     {
         "id": "rep-koramangala-ration", "hours_ago": 96, "status": "pending_review",
@@ -227,6 +206,106 @@ INCIDENTS = [
         "field_observations": {"children": "70"},
         "context": "Camp education focal point.", "reported_by": "Camp education focal point", "certainty": 7,
     },
+    # Everyday community needs with real Bengaluru photos; the details are made up (uploads/sample_photos/CREDITS.md)
+    {
+        "id": "rep-garbage", "hours_ago": 26, "status": "pending_review",
+        "category": "Waste collection", "un_cluster": "WASH", "location": "Vishwapriya Nagar, Begur",
+        "latitude": 12.884, "longitude": 77.627, "priority_score": 6.3,
+        "priority_breakdown": {"severity": 6, "urgency": 7, "vulnerability": 6},
+        "raw_transcription": "Household waste is piled along about 50 metres of road beside a drain. Residents say it hasn't been collected for two weeks.",
+        "priority_reasoning": "Open waste beside a drain attracts pests and can block storm water before the next rain.",
+        "gap_analysis": "A one-off clean-up, then regular collection and segregation bins.",
+        "field_observations": {},
+        "context": "Photo report.", "reported_by": "Residents' group", "source": "photo-garbage", "certainty": 7,
+    },
+    {
+        "id": "rep-drain", "hours_ago": 44, "status": "pending_review",
+        "category": "Sewage in drain", "un_cluster": "WASH", "location": "Bellandur Lake East",
+        "latitude": 12.934, "longitude": 77.683, "priority_score": 7.1,
+        "priority_breakdown": {"severity": 7, "urgency": 7, "vulnerability": 7},
+        "raw_transcription": "Frothy, foul-smelling water is flowing down the storm drain into the lake. People living alongside it report skin irritation.",
+        "priority_reasoning": "Continuing exposure to polluted water next to homes.",
+        "gap_analysis": "Water testing and a hygiene awareness session for nearby homes.",
+        "field_observations": {},
+        "context": "Photo report.", "reported_by": "Lake volunteers", "source": "photo-drain", "certainty": 7,
+    },
+    {
+        "id": "rep-lake", "hours_ago": 120, "status": "pending_review",
+        "category": "Lake clean-up", "un_cluster": "WASH", "location": "Bellandur Lake",
+        "latitude": 12.9355, "longitude": 77.667, "priority_score": 4.2,
+        "priority_breakdown": {"severity": 4, "urgency": 3, "vulnerability": 5},
+        "raw_transcription": "Weeds now cover most of the lake surface. A volunteer group wants help with a weekend clean-up and planting drive.",
+        "priority_reasoning": "Long-term environmental need with no immediate danger.",
+        "gap_analysis": "40 volunteers, gloves and waste bags for one weekend.",
+        "field_observations": {},
+        "context": "Photo report.", "reported_by": "Lake volunteers", "source": "photo-lake", "certainty": 7,
+    },
+    {
+        "id": "rep-homes", "hours_ago": 16, "status": "pending_review",
+        "category": "Unsafe housing", "un_cluster": "Shelter", "location": "Munnekollala, Marathahalli",
+        "latitude": 12.9515, "longitude": 77.711, "priority_score": 7.4,
+        "priority_breakdown": {"severity": 7, "urgency": 7, "vulnerability": 9},
+        "raw_transcription": "Construction workers' families are living under plastic sheets. Several roofs leak and there is no drainage between the homes.",
+        "priority_reasoning": "Families with young children have little protection from rain.",
+        "gap_analysis": "Tarpaulins, ropes and raised flooring for about 35 homes.",
+        "field_observations": {},
+        "context": "Photo report.", "reported_by": "Community worker", "source": "photo-homes", "certainty": 7,
+    },
+    {
+        "id": "rep-school-roof", "hours_ago": 60, "status": "pending_review",
+        "category": "School repairs", "un_cluster": "Education", "location": "Government School, Ashoknagar",
+        "latitude": 12.97, "longitude": 77.608, "priority_score": 5.4,
+        "priority_breakdown": {"severity": 5, "urgency": 4, "vulnerability": 7},
+        "raw_transcription": "Roof tiles are missing and broken above the veranda. Teachers want it checked before children use it in the rain.",
+        "priority_reasoning": "Learning can be disrupted and loose tiles are a hazard, but nobody has been hurt.",
+        "gap_analysis": "A roof inspection, replacement tiles and two skilled volunteers.",
+        "field_observations": {},
+        "context": "Photo report.", "reported_by": "School teacher", "source": "photo-school-roof", "certainty": 7,
+    },
+    {
+        "id": "rep-tutors", "hours_ago": 90, "status": "pending_review",
+        "category": "Volunteer tutors", "un_cluster": "Education", "location": "Government School, Munnekollala",
+        "latitude": 12.953, "longitude": 77.709, "priority_score": 4.0,
+        "priority_breakdown": {"severity": 3, "urgency": 3, "vulnerability": 6},
+        "raw_transcription": "The school would like volunteers for after-class reading and maths, three evenings a week, for 45 children.",
+        "priority_reasoning": "A learning-support need rather than an emergency.",
+        "gap_analysis": "Four volunteer tutors and basic reading material.",
+        "field_observations": {},
+        "context": "Photo report.", "reported_by": "School teacher", "source": "photo-tutors", "certainty": 7,
+    },
+    {
+        "id": "rep-health", "hours_ago": 34, "status": "pending_review",
+        "category": "Health check-up camp", "un_cluster": "Health", "location": "Primary Health Centre, Agara",
+        "latitude": 12.923, "longitude": 77.643, "priority_score": 5.8,
+        "priority_breakdown": {"severity": 5, "urgency": 6, "vulnerability": 7},
+        "raw_transcription": "The centre is planning a free weekend check-up for older residents and needs help with registration and blood pressure checks.",
+        "priority_reasoning": "Older people nearby are missing regular check-ups.",
+        "gap_analysis": "Two nurses, four helpers and three blood pressure monitors.",
+        "field_observations": {},
+        "context": "Photo report.", "reported_by": "Health worker", "source": "photo-health", "certainty": 7,
+    },
+    {
+        "id": "rep-pothole", "hours_ago": 52, "status": "pending_review",
+        "category": "Road repair", "un_cluster": "Logistics", "location": "Outer Ring Road, Marathahalli",
+        "latitude": 12.9569, "longitude": 77.7011, "priority_score": 3.9,
+        "priority_breakdown": {"severity": 4, "urgency": 4, "vulnerability": 4},
+        "raw_transcription": "A pothole filled with loose gravel is making two-wheelers skid near the kerb.",
+        "priority_reasoning": "Risk of minor accidents on a busy road.",
+        "gap_analysis": "Warning cones now, and a proper repair request to the city.",
+        "field_observations": {},
+        "context": "Photo report.", "reported_by": "Commuter", "source": "photo-pothole", "certainty": 7,
+    },
+    {
+        "id": "rep-digging", "hours_ago": 21, "status": "pending_review",
+        "category": "Unsafe road work", "un_cluster": "Logistics", "location": "Munnekollala Main Road",
+        "latitude": 12.95, "longitude": 77.713, "priority_score": 5.1,
+        "priority_breakdown": {"severity": 5, "urgency": 6, "vulnerability": 5},
+        "raw_transcription": "A cable trench has been left open in the road with no barricade or light. Two-wheelers are passing right next to it.",
+        "priority_reasoning": "An open trench is a serious fall risk after dark.",
+        "gap_analysis": "Barricades, reflective tape and someone to follow up with the contractor.",
+        "field_observations": {},
+        "context": "Photo report.", "reported_by": "Resident", "source": "photo-digging", "certainty": 7,
+    },
 ]
 
 # Mission updates for deployed/resolved incidents: (report, volunteer, status, note, hours_ago)
@@ -238,8 +317,6 @@ MISSION_UPDATES = [
     ("rep-shivajinagar-collapse", "vol-12", "on_site", "Cordon in place. East wall unstable, no re-entry until shored.", 8.0),
     ("rep-shivajinagar-collapse", "vol-14", "on_site", "Voice contact with 2 people on floor 2. Starting extraction.", 6.5),
     ("rep-shivajinagar-collapse", "vol-05", "en_route", None, 6.0),
-    ("rep-ramanagara-bridge", "vol-14", "completed", "Rope crossing rigged downstream, 140 people crossed safely.", 22.0),
-    ("rep-ramanagara-bridge", "vol-02", "on_site", "Supplies being ferried by boat twice a day.", 20.0),
     ("rep-whitefield-shelter", "vol-12", "completed", "All 30 roofs secured with tarpaulin and ropes.", 98.0),
     ("rep-whitefield-shelter", "vol-02", "completed", "Delivered 60 tarpaulins.", 100.0),
     ("rep-whitefield-shelter", "vol-13", "completed", "Hot meals for 2 days arranged with community kitchen.", 99.0),
@@ -247,19 +324,24 @@ MISSION_UPDATES = [
     ("rep-indiranagar-power", "vol-10", "completed", None, 124.0),
     ("rep-silkboard-truck", "vol-06", "completed", "Crane arrived, lanes cleared.", 147.0),
     ("rep-yeshwanthpur-dengue", "vol-15", "offered", "I live 2 km away and can help with house-to-house case finding.", 30.0),
-    ("rep-chikkaballapur-school", "vol-16", "offered", "I'm based in Chikkaballapur and can take classes 3 days a week.", 60.0),
 ]
 
 # Vault files: key -> (file name on disk / generated, fileType, hours_ago, uploaded_by, linked report)
 _UPLOAD_FILES = {
     "ngo3": ("ngo3.pdf", "pdf", 5.2, "Camp Manager, Hebbal", "rep-hebbal-borehole"),
     "structural": ("structural damage.jpg", "image", 9.1, "Citizen upload", "rep-shivajinagar-collapse"),
-    "ngo5": ("ngo5.pdf", "pdf", 20.3, "Partner NGO", "rep-hosur-border"),
-    "bridge": ("bridge collapse.jpg", "image", 30.2, "Village panchayat", "rep-ramanagara-bridge"),
+    "ngo5": ("ngo5.pdf", "pdf", 20.3, "Partner NGO", "rep-electronic-city-shelter"),
     "ngo": ("ngo.pdf", "pdf", 50.1, "Ward volunteer", "rep-north-blr-water"),
-    "ngo4": ("ngo4.pdf", "pdf", 75.4, "Headmaster", "rep-chikkaballapur-school"),
-    "ngo2": ("ngo2.jpeg", "image", 1.2, "Field worker (Guwahati)", None),       # handwritten flood note, not yet processed
     "audio": ("NG0audio.mp3", "audio", 0.6, "Field worker voice note", None),   # voice report, not yet processed
+    "photo-garbage": ("sample_photos/roadside_garbage_vishwapriya_nagar.jpg", "image", 26.1, "Residents' group", "rep-garbage"),
+    "photo-drain": ("sample_photos/polluted_drain_bellandur.jpg", "image", 44.1, "Lake volunteers", "rep-drain"),
+    "photo-lake": ("sample_photos/weed_covered_lake_bellandur.jpg", "image", 120.1, "Lake volunteers", "rep-lake"),
+    "photo-homes": ("sample_photos/tarpaulin_homes_munnekollala.jpg", "image", 16.1, "Community worker", "rep-homes"),
+    "photo-school-roof": ("sample_photos/school_roof_ashoknagar.jpg", "image", 60.1, "School teacher", "rep-school-roof"),
+    "photo-tutors": ("sample_photos/government_school_munnekollala.jpg", "image", 90.1, "School teacher", "rep-tutors"),
+    "photo-health": ("sample_photos/health_centre_agara.jpg", "image", 34.1, "Health worker", "rep-health"),
+    "photo-pothole": ("sample_photos/pothole_bengaluru_road.jpg", "image", 52.1, "Commuter", "rep-pothole"),
+    "photo-digging": ("sample_photos/road_digging_munnekollala.jpg", "image", 21.1, "Resident", "rep-digging"),
 }
 
 _GENERATED_NOTES = {
@@ -312,12 +394,12 @@ def build_seed(now: datetime | None = None) -> dict[str, dict[str, dict]]:
             continue
         fid = f"file-{key}"
         raw_files[fid] = {
-            "id": fid, "fileName": fname, "fileType": ftype, "size": path.stat().st_size,
+            "id": fid, "fileName": path.name, "fileType": ftype, "size": path.stat().st_size,
             "uploadedBy": by, "timestamp": iso(hours), "isProcessed": report_id is not None,
             "linkedReportId": report_id, "url": f"/files/{fid}/download", "localPath": str(path),
         }
         if report_id:
-            file_for_report[report_id] = (fid, fname)
+            file_for_report[report_id] = (fid, path.name)
 
     _SEED_FILES.mkdir(parents=True, exist_ok=True)
     for fid, (fname, hours, by, report_id, text) in _GENERATED_NOTES.items():
@@ -360,6 +442,10 @@ def build_seed(now: datetime | None = None) -> dict[str, dict[str, dict]]:
 def apply_seed(db, wipe: bool = False) -> dict[str, int]:
     """Write the demo dataset into a Firestore-like client."""
     data = build_seed()
+    if wipe:
+        for col in ("activity", "settings"):
+            for doc in list(db.collection(col).stream()):
+                doc.reference.delete()
     for col in ("reports", "volunteers", "raw_files"):
         if wipe:
             for doc in list(db.collection(col).stream()):

@@ -4,19 +4,22 @@ from datetime import datetime, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from app.services import heuristics
+from app.services import activity, geocode, heuristics, organisation, reanalysis
+from app.services import volunteer_accounts as accounts
 from app.services.ai_services import generate_strategic_brief
-from app.services.auth import Principal, current_user, require_coordinator
+from app.services.auth import Principal, current_user, require_coordinator, sign_file_url
 from app.services.firebase_service import get_db
 from app.services.ingest import client_time, valid_client_id
-from app.services.matcher_service import _haversine_km, get_strategic_matches
+from app.services.matcher_service import CLUSTERS, _haversine_km, get_strategic_matches
+from app.services.storage_service import StorageService
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/reports", tags=["reports"], dependencies=[Depends(current_user)])
 _coordinator = [Depends(require_coordinator)]
+IMAGE_TYPES = (".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp")
 _updates_lock = threading.Lock()  # mission updates are read-modify-write
 
 
@@ -32,6 +35,13 @@ def _doc_or_404(report_id: str):
 def list_reports():
     """All reports, highest priority first."""
     reports = [{**(d.to_dict() or {}), "id": d.id} for d in get_db().collection("reports").stream()]
+    if any(r.get("location_lookup") == "pending" for r in reports):
+        geocode.resolve_pending()
+    org = organisation.get()
+    for r in reports:
+        r["outside_area"] = organisation.outside(org, r.get("latitude"), r.get("longitude"))
+        if r.get("source_file_id") and str(r.get("source_file") or "").lower().endswith(IMAGE_TYPES):
+            r["photo_url"] = sign_file_url(r["source_file_id"])
     reports.sort(key=lambda r: (-(r.get("priority_score") or 0), r.get("created_at") or ""))
     return reports
 
@@ -50,12 +60,8 @@ def get_report_briefing(report_id: str, refresh: bool = False, user: Principal =
     """
     ref, report_data = _doc_or_404(report_id)
 
-    try:
-        strategic = get_strategic_matches(report_id, dict(report_data))
-    except Exception as e:
-        logger.exception("Volunteer matching failed")
-        raise HTTPException(status_code=500, detail=f"Volunteer matching failed: {e}")
-    team = strategic["matched_volunteers"]
+    strategic = get_strategic_matches(report_id, dict(report_data))
+    team = [accounts.public(v) for v in strategic["matched_volunteers"]]
 
     # Once a team is deployed, show the actual team (with roles) instead of fresh matches.
     deployed = report_data.get("deployed_team") or []
@@ -68,7 +74,7 @@ def get_report_briefing(report_id: str, refresh: bool = False, user: Principal =
             vdoc = vols.document(vid).get()
             if not vdoc.exists:
                 continue
-            v = {**(vdoc.to_dict() or {}), "id": vid, "team_role": roles.get(vid, "Support")}
+            v = {**accounts.public(vdoc.to_dict() or {}), "id": vid, "team_role": roles.get(vid, "Support")}
             if v.get("latitude") is not None and inc.get("latitude") is not None:
                 v["distance_km"] = round(_haversine_km(inc["latitude"], inc["longitude"], v["latitude"], v["longitude"]), 2)
             team.append(v)
@@ -93,6 +99,77 @@ def get_report_briefing(report_id: str, refresh: bool = False, user: Principal =
     }
 
 
+class LocationRequest(BaseModel):
+    """Either a spot on the map, or a place name to look up."""
+    location: str | None = Field(None, max_length=200)
+    latitude: float | None = Field(None, ge=-90, le=90)
+    longitude: float | None = Field(None, ge=-180, le=180)
+
+
+@router.put("/{report_id}/location", dependencies=_coordinator)
+def set_location(report_id: str, body: LocationRequest):
+    ref, data = _doc_or_404(report_id)
+    name = " ".join((body.location or "").split())
+    changes: dict = {"location": name} if name else {}
+    if body.latitude is not None and body.longitude is not None:
+        changes.update({"latitude": body.latitude, "longitude": body.longitude, "location_source": "map",
+                        "location_match": None, "location_lookup": "done"})
+    elif name:
+        found = geocode.location_fields(name)
+        if found["location_lookup"] == "pending":
+            raise HTTPException(status_code=503, detail="Place lookup isn't reachable. Pick the spot on the map instead.")
+        if found["latitude"] is None:
+            raise HTTPException(status_code=404, detail=f"Couldn't find \"{name}\". Add the town or district, or pick the spot on the map.")
+        changes.update(found)
+    else:
+        raise HTTPException(status_code=400, detail="Give a place name or a spot on the map.")
+    if name:
+        changes["edited_fields"] = sorted({*(data.get("edited_fields") or []), "location"})
+    ref.update(changes)
+    activity.log("Set a location", changes.get("location") or data.get("location"))
+    return {**data, **changes, "id": report_id}
+
+
+class IncidentEdit(BaseModel):
+    category: str | None = Field(None, max_length=200)
+    un_cluster: Literal[tuple(CLUSTERS)] | None = None
+    raw_transcription: str | None = Field(None, max_length=10000)
+    gap_analysis: str | None = Field(None, max_length=1000)
+    priority_score: float | None = Field(None, ge=0, le=10)
+
+
+@router.put("/{report_id}", dependencies=_coordinator)
+def edit_report(report_id: str, body: IncidentEdit):
+    """Correct what the analysis got wrong. Edited fields are never overwritten by a later analysis."""
+    ref, data = _doc_or_404(report_id)
+    changes = {k: (v.strip() if isinstance(v, str) else v) for k, v in body.model_dump(exclude_none=True).items()}
+    changes = {k: v for k, v in changes.items() if v != data.get(k)}
+    if changes.get("raw_transcription") == "":
+        raise HTTPException(status_code=400, detail="Describe the situation.")
+    if not changes:
+        return {**data, "id": report_id}
+    edited = {*(data.get("edited_fields") or []), *changes}
+    if "priority_score" in changes:
+        who = (activity.actor.get() or {}).get("name") or "a coordinator"
+        changes["priority_reasoning"] = f"Priority set by {who}."
+        edited |= {"priority_reasoning", "priority_breakdown"}
+    changes.update(edited_fields=sorted(edited), briefing=None)
+    ref.update(changes)
+    activity.log("Edited an incident", data.get("location"))
+    return {**data, **changes, "id": report_id}
+
+
+@router.post("/{report_id}/analyse", dependencies=_coordinator)
+def analyse_again(report_id: str):
+    _, data = _doc_or_404(report_id)
+    if not data.get("source_file_id"):
+        raise HTTPException(status_code=409, detail="The original file isn't available any more.")
+    if not reanalysis.reanalyse(report_id):
+        raise HTTPException(status_code=503, detail="Gemini isn't available right now. The report stays in line and is tried again automatically.")
+    activity.log("Had an incident analysed again", data.get("location"))
+    return {**_doc_or_404(report_id)[1], "id": report_id}
+
+
 class DeployRequest(BaseModel):
     volunteer_ids: list[str] = []
     lead_id: str | None = None
@@ -100,51 +177,77 @@ class DeployRequest(BaseModel):
 
 @router.post("/{report_id}/deploy", dependencies=_coordinator)
 def deploy_team(report_id: str, body: DeployRequest):
-    ref, data = _doc_or_404(report_id)
-    if data.get("status") == "deployed":
-        raise HTTPException(status_code=409, detail="A team is already deployed to this incident.")
-
-    vols = get_db().collection("volunteers")
-    deployed = []
-    for vid in body.volunteer_ids:
-        vref = vols.document(vid)
-        vdoc = vref.get()
-        if not vdoc.exists:
-            continue
-        v = vdoc.to_dict() or {}
-        active = int(v.get("active_missions") or 0) + 1
-        vref.update({"active_missions": active, "status": "deployed" if active > 2 else "available"})
-        deployed.append(v.get("name"))
-
-    lead = body.lead_id if body.lead_id in body.volunteer_ids else (body.volunteer_ids[:1] or [None])[0]
-    ref.update({
-        "status": "deployed",
-        "deployed_team": body.volunteer_ids,
-        "deployed_roles": {vid: ("Lead" if vid == lead else "Support") for vid in body.volunteer_ids},
-        "deployed_at": datetime.now(timezone.utc).isoformat(),
-        "mission_updates": [],
-    })
-    return {"report_id": report_id, "status": "deployed", "deployed": deployed}
+    ids = list(dict.fromkeys(body.volunteer_ids))
+    if not ids:
+        raise HTTPException(status_code=400, detail="Choose at least one volunteer.")
+    with _updates_lock:
+        ref, data = _doc_or_404(report_id)
+        if data.get("status") == "deployed":
+            raise HTTPException(status_code=409, detail="A team is already deployed to this incident.")
+        vols = get_db().collection("volunteers")
+        team = {vid: vols.document(vid).get() for vid in ids}
+        # Check everyone first, so a problem with one person doesn't leave half a team assigned.
+        for doc in team.values():
+            v = doc.to_dict() or {}
+            if not doc.exists:
+                raise HTTPException(status_code=409, detail="Someone in this team was removed. Refresh and choose again.")
+            if v.get("status") == "off_duty":
+                raise HTTPException(status_code=409, detail=f"{v.get('name')} is off duty now. Choose someone else.")
+            if int(v.get("active_missions") or 0) > 2:
+                raise HTTPException(status_code=409, detail=f"{v.get('name')} already has three missions. Choose someone else.")
+        lead = body.lead_id if body.lead_id in ids else ids[0]
+        ref.update({
+            "status": "deployed",
+            "deployed_team": ids,
+            "deployed_roles": {vid: ("Lead" if vid == lead else "Support") for vid in ids},
+            "deployed_at": datetime.now(timezone.utc).isoformat(),
+            "resolved_at": None,
+            "mission_updates": [],
+        })
+        names = []
+        for vid, doc in team.items():
+            v = doc.to_dict() or {}
+            active = int(v.get("active_missions") or 0) + 1
+            vols.document(vid).update({"active_missions": active, "status": "deployed" if active > 2 else "available"})
+            names.append(v.get("name"))
+    activity.log(f"Sent {', '.join(names)} to an incident", data.get("location"))
+    return {"report_id": report_id, "status": "deployed", "deployed": names}
 
 
 class StatusRequest(BaseModel):
-    status: Literal["pending_review", "deployed", "resolved"]
+    status: Literal["pending_review", "resolved"]
 
 
 @router.post("/{report_id}/status", dependencies=_coordinator)
 def set_status(report_id: str, body: StatusRequest):
-    ref, data = _doc_or_404(report_id)
-    # Free up volunteers when a deployed incident is resolved / reopened.
-    if data.get("status") == "deployed" and body.status != "deployed":
-        release_team(data)
-    ref.update({"status": body.status})
+    with _updates_lock:
+        ref, data = _doc_or_404(report_id)
+        # Free up volunteers when a deployed incident is resolved / reopened.
+        if data.get("status") == "deployed":
+            release_team(data)
+        changes: dict = {"status": body.status}
+        if body.status == "resolved":
+            changes["resolved_at"] = datetime.now(timezone.utc).isoformat()
+        else:
+            # The old team isn't on it any more. Their phones may still have updates to send.
+            changes.update(resolved_at=None, deployed_team=[], deployed_roles={},
+                           previous_team=data.get("deployed_team") or data.get("previous_team") or [])
+        ref.update(changes)
+    activity.log("Resolved an incident" if body.status == "resolved" else "Reopened an incident", data.get("location"))
     return {"report_id": report_id, "status": body.status}
 
 
 @router.delete("/{report_id}", dependencies=_coordinator)
 def delete_report(report_id: str):
-    ref, _ = _doc_or_404(report_id)
-    ref.delete()
+    """Removes the incident and its photo, recording or document for good."""
+    with _updates_lock:
+        ref, data = _doc_or_404(report_id)
+        if data.get("status") == "deployed":
+            release_team(data)
+        ref.delete()
+    if data.get("source_file_id"):
+        StorageService.delete_file(data["source_file_id"])
+    activity.log("Deleted an incident", data.get("location"))
     return {"status": "success"}
 
 
@@ -216,7 +319,8 @@ def apply_mission_update(
             raise HTTPException(status_code=404, detail="Volunteer not found")
         volunteer = vdoc.to_dict() or {}
         team = data.get("deployed_team") or []
-        if status in ("en_route", "on_site", "completed") and volunteer_id not in team:
+        allowed = [*team, *(data.get("previous_team") or [])]
+        if status in ("en_route", "on_site", "completed") and volunteer_id not in allowed:
             raise HTTPException(status_code=403, detail="You are not assigned to this incident.")
         if status == "completed" and volunteer_id in completed_volunteers(data):
             raise HTTPException(status_code=409, detail="You already completed this mission.")
@@ -236,10 +340,12 @@ def apply_mission_update(
 
         if status == "completed":
             # If a coordinator already closed the incident, the team was released then.
-            if data.get("status") == "deployed":
+            on_it = data.get("status") == "deployed" and volunteer_id in team
+            if on_it:
                 release_team(data, only=[volunteer_id])
             vref.update({"missions_completed": int(volunteer.get("missions_completed") or 0) + 1})
-            if team and set(team) <= completed_volunteers({"mission_updates": updates}):
-                changes["status"] = "resolved"  # whole team done -> incident resolved
+            if on_it and set(team) <= completed_volunteers({"mission_updates": updates}):
+                # whole team done -> incident resolved
+                changes.update(status="resolved", resolved_at=datetime.now(timezone.utc).isoformat())
         ref.update(changes)
         return {"report_id": report_id, "update": update, "status": changes.get("status", data.get("status"))}

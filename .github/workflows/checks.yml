@@ -1,0 +1,43 @@
+name: Checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest -q
+  app:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ngo_dashboard
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.47.5
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
+      - run: flutter build web --no-wasm-dry-run
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t syntropy .
+      - name: The container starts and answers
+        run: |
+          docker run -d --name s -p 8000:8000 syntropy
+          for i in $(seq 30); do curl -fs localhost:8000/health && exit 0; sleep 1; done
+          docker logs s; exit 1

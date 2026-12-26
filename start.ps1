@@ -42,15 +42,17 @@ if ($BuildApk) {
     $env:JAVA_TOOL_OPTIONS = "-Djdk.net.unixdomain.tmpdir=$env:PUBLIC"
     $server = if ($env:PUBLIC_URL) { $env:PUBLIC_URL } else { "http://${ip}:$port" }
     Write-Host "Android app will connect to $server (can be changed on its sign-in screen)" -ForegroundColor Cyan
+    # OneDrive marks synced folders read-only, which stops Gradle replacing its old output.
+    if (Test-Path (Join-Path $app "build")) { attrib -R (Join-Path $app "build\*") /S /D }
     Invoke-Flutter build apk --release --target-platform "android-arm,android-arm64" "--dart-define=API_BASE=$server"
 }
 
 $tunnel = $null
 if ($Public) {
     if (-not (Get-Command cloudflared -ErrorAction SilentlyContinue)) { throw "-Public needs cloudflared." }
-    $demo = & $py -c "import sys; sys.path.insert(0, sys.argv[1]); import app.config; from app.services.auth import using_demo_passwords; print(using_demo_passwords())" $root
-    if ($demo -eq "True") {
-        throw "Set COORDINATOR_PASSWORD and VOLUNTEER_PASSWORD in .env first. The demo passwords are published in the README, so anyone could sign in."
+    $setup = & $py -c "import sys; sys.path.insert(0, sys.argv[1]); from app.services import staff; print(staff.needs_setup())" $root
+    if ($setup -eq "True") {
+        throw "Start without -Public first and create your account in the browser. Then nobody else can."
     }
     $log = Join-Path $root "data\tunnel.log"
     $tunnel = Start-Process cloudflared -ArgumentList "tunnel", "--url", "http://127.0.0.1:$port" -RedirectStandardError $log -WindowStyle Hidden -PassThru
@@ -64,6 +66,7 @@ if ($Public) {
 
 $phone = if ($env:PUBLIC_URL) { $env:PUBLIC_URL } else { "http://${ip}:$port" }
 Write-Host "This computer: http://localhost:$port" -ForegroundColor Green
+if (-not $env:PUBLIC_URL) { Write-Host "On Wi-Fi without HTTPS, others on the same network could read what is sent. Use a network you trust." }
 Write-Host "Phones:        $phone/get  (QR code under Settings)" -ForegroundColor Green
 if (-not $env:PUBLIC_URL) {
     $rule = Get-NetFirewallRule -DisplayName "Syntropy" -ErrorAction SilentlyContinue
@@ -75,5 +78,5 @@ if (-not $env:PUBLIC_URL) {
 
 Set-Location $root
 Start-Process "http://localhost:$port"
-try { & $py -m uvicorn app.main:app --host 0.0.0.0 --port $port }
+try { & $py -m uvicorn app.main:app --host 0.0.0.0 --port $port --no-server-header }
 finally { if ($tunnel) { Stop-Process $tunnel -ErrorAction SilentlyContinue } }

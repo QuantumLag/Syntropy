@@ -44,7 +44,7 @@ class ExtractedContent:
         return self.media is not None
 
 
-def _mime_for(path: str) -> str:
+def mime_for(path: str) -> str:
     ext = ("." + path.rsplit(".", 1)[-1]).lower() if "." in path else ""
     return _MIME_OVERRIDES.get(ext) or mimetypes.guess_type(path)[0] or "application/octet-stream"
 
@@ -64,7 +64,7 @@ def pdf_to_text(path: str) -> str:
 
 def extract_content(path: str, file_type: str) -> ExtractedContent:
     if file_type in ("image", "audio"):
-        return ExtractedContent(file_type=file_type, media=_read_bytes(path), mime_type=_mime_for(path))
+        return ExtractedContent(file_type=file_type, media=_read_bytes(path), mime_type=mime_for(path))
 
     if file_type == "pdf":
         try:

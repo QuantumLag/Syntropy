@@ -1,11 +1,22 @@
+import re
 import logging
 from datetime import datetime, timezone
 
+from app.services import activity, geocode
 from app.services.extractor import extract_content
 from app.services.firebase_service import get_db
 from app.utils.helpers import generate_with_retry
 
 logger = logging.getLogger(__name__)
+
+
+def _written_in(result: dict) -> bool:
+    lat, lng = result.get("latitude"), result.get("longitude")
+    text = result.get("raw_transcription") or ""
+    # Two decimals are about a kilometre; fewer could be any number in the text.
+    return lat is not None and lng is not None and all(
+        re.search(rf"(?<!\d){int(abs(c))}\.{int(abs(c) * 100 + 1e-6) % 100:02d}", text) for c in (lat, lng)
+    )
 
 
 def process_file(
@@ -30,15 +41,23 @@ def process_file(
         extra_context = f"Reported location: {location}" + (f"\n{notes}" if notes else "")
     result = generate_with_retry(content, extra_context=extra_context)
 
-    # Uploader-provided location wins when the AI couldn't determine one.
-    if location and (not result.get("location") or result["location"] == "Not clear"):
+    # What a person typed beats what the AI read.
+    if location:
         result["location"] = location
 
     # GPS from the phone beats anything guessed from the text.
+    # Coordinates from the AI only count if they were written in the report itself.
     if coordinates:
         result["latitude"], result["longitude"] = coordinates
-        result["location_source"] = "gps"
+        result.update(location_source="gps", location_lookup="done")
+    elif _written_in(result):
+        result.update(location_source="document", location_lookup="done")
+    else:
+        result.update(geocode.location_fields(result.get("location") or ""))
 
+    # Kept so the analysis can be repeated later exactly as it was asked for.
+    result["intake"] = {"location": location, "notes": notes}
+    result["analysis_pending"] = result.get("ai_mode") != "gemini"
     result["status"] = "pending_review"
     result["briefing"] = None
     result["reported_by"] = reported_by or "Field worker"
@@ -54,6 +73,7 @@ def process_file(
     db = get_db()
     doc_ref = db.collection("reports").document(report_id) if report_id else db.collection("reports").document()
     doc_ref.set(result)
+    activity.log("Reported an incident", result.get("location"), who=result["reported_by"])
 
     if file_id:
         try:

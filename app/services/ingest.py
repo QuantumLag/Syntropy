@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from fastapi import HTTPException
 
 from app.routes.process import process_file
-from app.services.firebase_service import get_db
+from app.services.firebase_service import get_db, pinned_workspace
 from app.services.storage_service import StorageService
 
 EXTENSION_TO_TYPE = {
@@ -33,6 +33,16 @@ EXTENSION_TO_TYPE = {
 
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024  # Gemini inline-data limit
 _CLIENT_ID = re.compile(r"^[A-Za-z0-9-]{8,64}$")
+
+
+def _looks_right(data: bytes, file_type: str) -> bool:
+    """Catches renamed and cut-off files before they reach the analysis."""
+    if file_type == "image":
+        return data[:3] == b"\xff\xd8\xff" or data[:8] == b"\x89PNG\r\n\x1a\n" or data[:4] == b"GIF8" \
+            or data[:2] == b"BM" or (data[:4] == b"RIFF" and data[8:12] == b"WEBP")
+    if file_type == "pdf":
+        return b"%PDF" in data[:1024]
+    return True
 
 
 def valid_client_id(client_id: str | None) -> str | None:
@@ -103,6 +113,8 @@ def ingest_report(
         raise HTTPException(status_code=400, detail="Uploaded file is empty.")
     if len(data) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="File too large (max 20 MB).")
+    if not _looks_right(data, file_type):
+        raise HTTPException(status_code=400, detail=f"This file isn't a readable {file_type}. Try taking or saving it again.")
     client_id = valid_client_id(client_id)
 
     def run() -> dict:
@@ -124,8 +136,9 @@ def ingest_report(
         )
 
     if not client_id:
-        return run()
-    with _exclusive(client_id):
+        with pinned_workspace():
+            return run()
+    with pinned_workspace(), _exclusive(client_id):
         existing = get_db().collection("reports").document(f"rep-{client_id}").get()
         if existing.exists:
             rid = f"rep-{client_id}"

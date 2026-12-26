@@ -12,10 +12,14 @@ _CLUSTER_KEYWORDS = {
     "Health": ["injur", "casualt", "medic", "hospital", "disease", "outbreak", "trauma", "doctor",
                "fever", "cholera", "dead", "death", "bleed", "wound", "ambulance", "sick", "patient"],
     "WASH": ["water", "sanitation", "sewer", "sewage", "toilet", "latrine", "hygiene", "contamina",
-             "drinking", "well", "flood", "drain", "borewell"],
+             "drinking", "handpump", "flood", "drain", "borewell", "garbage", "waste", "litter", "lake"],
     "Protection": ["violence", "abuse", "exploit", "child", "women", "elderly", "missing", "fire",
                    "crowd", "security", "theft", "harass", "displac", "evacuat", "collapse", "trapped"],
-    "Education": ["school", "student", "teacher", "classroom", "education", "learning", "books"],
+    "Education": ["school", "student", "teacher", "classroom", "education", "learning", "books", "tuition", "tutor"],
+    "Food Security": ["food", "ration", "hungry", "hunger", "meal", "malnutrition", "kitchen", "groceries", "starv"],
+    "Shelter": ["roof", "shelter", "homeless", "house", "home", "tarpaulin", "tent", "blanket", "leaking"],
+    "Logistics": ["road", "pothole", "bridge", "transport", "truck", "vehicle", "power", "electricity", "streetlight",
+                  "generator", "deliver", "fuel"],
 }
 
 _SEVERITY_WORDS = ["critical", "severe", "collapse", "dead", "death", "fatal", "casualt", "trapped",
@@ -28,8 +32,8 @@ _VULNERABLE_WORDS = ["child", "children", "elderly", "pregnant", "disabled", "in
 
 
 def _count(text: str, words: list[str]) -> int:
-    t = text.lower()
-    return sum(1 for w in words if w in t)
+    # Only at the start of a word: "now" shouldn't be found in "know".
+    return sum(1 for w in words if re.search(rf"\b{re.escape(w)}", text, re.I))
 
 
 def _score(text: str, words: list[str], base: int) -> int:
@@ -57,7 +61,8 @@ def extract(content: ExtractedContent, extra_context: str = "") -> dict:
             content.file_type, "a file"
         )
         text = f"Field report submitted as {kind}. Automatic transcription requires the Gemini API."
-    if extra_context:
+    extra_context = re.sub(r"^Reported location: .*\n?", "", extra_context)  # shown on its own
+    if extra_context.strip():
         text = f"{text}\n\nUploader notes: {extra_context}"
     first_line = next((l.strip() for l in text.splitlines() if l.strip()), "Field report")
     return {
@@ -79,6 +84,9 @@ def assess(text: str) -> dict:
         "WASH": "Safe drinking water and sanitation access need to be secured.",
         "Protection": "Safety of vulnerable people at the site needs to be ensured.",
         "Education": "Continuity of learning for affected children needs to be restored.",
+        "Food Security": "Regular meals or rations for affected households need to be arranged.",
+        "Shelter": "Safe, dry shelter for affected households needs to be arranged.",
+        "Logistics": "Access, transport or supplies for the area need to be restored.",
     }
     return {
         "cluster": cluster,
@@ -105,7 +113,8 @@ def brief(report: dict, team: list[dict]) -> dict:
     ]
     strategy = (
         " → ".join(
-            f"{v.get('name')} ({v.get('team_role')}, {v.get('distance_km', '?')} km)" for v in team
+            f"{v.get('name')} ({v.get('team_role')}"
+            + (f", {v['distance_km']} km)" if v.get("distance_km") is not None else ")") for v in team
         )
         if team
         else "No volunteers available under the workload limit."
@@ -113,6 +122,6 @@ def brief(report: dict, team: list[dict]) -> dict:
     return {
         "actions": actions,
         "resource_gaps": report.get("gap_analysis") or "Not enough information to determine gaps.",
-        "deployment_strategy": f"Proximity-ordered deployment: {strategy}.",
+        "deployment_strategy": f"Suggested order: {strategy}.",
         "source": "offline-heuristic",
     }

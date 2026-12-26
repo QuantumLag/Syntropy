@@ -38,5 +38,35 @@
             "child protection",
             "legal aid"
         ]
+    },
+    "Food Security": {
+        "cluster": "Food Security and Nutrition",
+        "standard": "2,100 kcal/person/day",
+        "critical_threshold": "Households going a full day without eating",
+        "indicators": [
+            "meals per day",
+            "ration access",
+            "child malnutrition"
+        ]
+    },
+    "Shelter": {
+        "cluster": "Shelter and Settlement",
+        "standard": "3.5 m2 of covered living space per person",
+        "critical_threshold": "People sleeping without a roof, or in a building at risk of collapse",
+        "indicators": [
+            "homes damaged",
+            "people displaced",
+            "weather protection"
+        ]
+    },
+    "Logistics": {
+        "cluster": "Logistics",
+        "standard": "Safe road access for people and supplies all year",
+        "critical_threshold": "Essential supplies or emergency vehicles cannot get through",
+        "indicators": [
+            "road condition",
+            "transport available",
+            "power supply"
+        ]
     }
 }

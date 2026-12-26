@@ -1,12 +1,21 @@
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+import threading
+import uuid
+from datetime import datetime, timezone
+from typing import Literal
 
+from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
+from fastapi.concurrency import run_in_threadpool
+from pydantic import BaseModel, Field
+
+from app.services import activity, geocode
+from app.services import volunteer_accounts as accounts
 from app.services.auth import require_coordinator, require_self
-from app.services.firebase_service import get_db, reset_demo_data
+from app.services.firebase_service import get_db, pinned_workspace
 from app.services.matcher_service import _cluster_specialty_match, _haversine_km, _to_float
 
 router = APIRouter(prefix="/volunteers", tags=["volunteers"])
-admin_router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_coordinator)])
+_coordinator = [Depends(require_coordinator)]
+_accounts_lock = threading.Lock()  # usernames must stay unique
 
 
 def _volunteer_or_404(volunteer_id: str) -> tuple:
@@ -28,14 +37,144 @@ def _distance(v: dict, r: dict) -> float | None:
 
 @router.get("", dependencies=[Depends(require_coordinator)])
 def list_volunteers():
-    vols = [{**(d.to_dict() or {}), "id": d.id} for d in get_db().collection("volunteers").stream()]
-    vols.sort(key=lambda v: v.get("name") or "")
-    return vols
+    vols = _all_volunteers()
+    if any(v.get("location_lookup") == "pending" for v in vols):
+        geocode.resolve_pending()
+    vols.sort(key=lambda v: (v.get("name") or "").lower())
+    return [accounts.public(v) for v in vols]
+
+
+class VolunteerFields(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    phone: str = Field("", max_length=40)
+    specialty: str = Field("", max_length=120)
+    experience_level: Literal["Beginner", "Intermediate", "Expert"] = "Beginner"
+    location: str = Field("", max_length=200)
+    languages: list[str] = []
+    available_assets: list[str] = []
+    # Set only when someone picked the spot on the map.
+    latitude: float | None = Field(None, ge=-90, le=90)
+    longitude: float | None = Field(None, ge=-180, le=180)
+
+    def record(self) -> dict:
+        d = self.model_dump(exclude={"latitude", "longitude"})
+        for k in ("name", "phone", "specialty", "location"):
+            d[k] = " ".join(d[k].split())
+        if not d["name"]:
+            raise HTTPException(status_code=400, detail="Enter a name.")
+        return d
+
+    def position(self, area: str) -> dict:
+        if self.latitude is not None and self.longitude is not None:
+            return {"latitude": self.latitude, "longitude": self.longitude,
+                    "location_source": "map", "location_match": None, "location_lookup": "done"}
+        return geocode.location_fields(area)
+
+
+def _all_volunteers() -> list[dict]:
+    return [{**(d.to_dict() or {}), "id": d.id} for d in get_db().collection("volunteers").stream()]
+
+
+def _today() -> str:
+    return datetime.now(timezone.utc).date().isoformat()
+
+
+@router.post("", dependencies=_coordinator)
+def add_volunteer(body: VolunteerFields):
+    """Creates an account. The password is only ever shown in this response."""
+    with pinned_workspace():
+        fields, password = body.record(), accounts.new_password()
+        position = body.position(fields["location"])
+        with _accounts_lock:
+            username = accounts.make_username(fields["name"], accounts.taken_usernames(_all_volunteers()))
+            v = {**accounts.new_record(fields, username, password), **position, "joined": _today()}
+            vid = f"v-{uuid.uuid4().hex[:12]}"
+            get_db().collection("volunteers").document(vid).set(v)
+        activity.log("Added a volunteer", v["name"])
+        return {"volunteer": accounts.public({**v, "id": vid}), "password": password}
+
+
+@router.get("/import-template.csv", include_in_schema=False)
+def import_template():
+    return Response(accounts.TEMPLATE, media_type="text/csv",
+                    headers={"Content-Disposition": 'attachment; filename="volunteers-template.csv"'})
+
+
+def _import(data: bytes, filename: str) -> dict:
+    people = accounts.parse_sheet(data, filename)
+    added, skipped, notes = [], [], []
+    with pinned_workspace(), _accounts_lock:
+        existing = _all_volunteers()
+        taken = accounts.taken_usernames(existing)
+        phones = {accounts.phone_key(v.get("phone")) for v in existing} - {""}
+        names = {(v.get("name") or "").lower() for v in existing if not accounts.phone_key(v.get("phone"))}
+        for p in people:
+            name, phone = p.get("name", "")[:120], accounts.phone_key(p.get("phone"))
+            if not name:
+                skipped.append(f"Row {p['row']}: no name")
+                continue
+            if phone in phones if phone else name.lower() in names:
+                skipped.append(f"Row {p['row']}: {name} is already registered")
+                continue
+            phones.add(phone) if phone else names.add(name.lower())
+            if not accounts.matches_a_need(p.get("specialty", "")):
+                notes.append(f"{name}: skill \"{p.get('specialty', '')}\" doesn't match a type of need"
+                             if p.get("specialty") else f"{name}: no skill given")
+            username, password = accounts.make_username(name, taken), accounts.new_password()
+            taken.add(username)
+            v = {**accounts.new_record({**p, "name": name}, username, password), "joined": _today(),
+                 "location_source": None, "location_lookup": "pending" if p.get("location") else "not_found"}
+            get_db().collection("volunteers").document(f"v-{uuid.uuid4().hex[:12]}").set(v)
+            added.append({"name": name, "phone": v["phone"], "username": username, "password": password})
+        activity.log(f"Imported {len(added)} volunteers")
+        geocode.resolve_pending()  # one lookup per second, so in the background
+    return {"added": added, "skipped": skipped, "notes": notes}
+
+
+@router.post("/import", dependencies=_coordinator)
+async def import_volunteers(file: UploadFile = File(...)):
+    data = await file.read()
+    if len(data) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="File too large (max 5 MB).")
+    return await run_in_threadpool(_import, data, file.filename or "")
+
+
+@router.put("/{volunteer_id}", dependencies=_coordinator)
+def edit_volunteer(volunteer_id: str, body: VolunteerFields):
+    with pinned_workspace():
+        ref, old = _volunteer_or_404(volunteer_id)
+        changes = body.record()
+        if body.latitude is not None or changes["location"] != (old.get("location") or ""):
+            changes.update(body.position(changes["location"]))
+        ref.update(changes)
+        activity.log("Edited a volunteer", changes["name"])
+        return accounts.public({**old, **changes})
+
+
+@router.post("/{volunteer_id}/password", dependencies=_coordinator)
+def reset_password(volunteer_id: str):
+    """New password; signs the volunteer out on every device."""
+    ref, v = _volunteer_or_404(volunteer_id)
+    password = accounts.new_password()
+    ref.update({"password_hash": accounts.hash_password(password),
+                "session_version": int(v.get("session_version") or 0) + 1})
+    activity.log("Set a new password", v.get("name"))
+    return {"username": v.get("username"), "password": password}
+
+
+@router.delete("/{volunteer_id}", dependencies=_coordinator)
+def remove_volunteer(volunteer_id: str):
+    ref, v = _volunteer_or_404(volunteer_id)
+    if any(volunteer_id in (r.get("deployed_team") or []) and r.get("status") == "deployed" for r in _all_reports()):
+        raise HTTPException(status_code=409, detail=f"{v.get('name')} is on a mission. Resolve it first.")
+    ref.delete()
+    activity.log("Removed a volunteer", v.get("name"))
+    return {"status": "removed"}
 
 
 @router.get("/{volunteer_id}", dependencies=[Depends(require_self)])
 def get_volunteer(volunteer_id: str):
-    return _volunteer_or_404(volunteer_id)[1]
+    return accounts.public(_volunteer_or_404(volunteer_id)[1])
 
 
 @router.get("/{volunteer_id}/missions", dependencies=[Depends(require_self)])
@@ -91,9 +230,3 @@ def set_availability(volunteer_id: str, body: AvailabilityRequest):
     status = "available" if body.available else "off_duty"
     ref.update({"status": status})
     return {"id": volunteer_id, "status": status}
-
-
-@admin_router.post("/reset-demo")
-def reset_demo():
-    """Restore the demo dataset (wipes reports, volunteers and vault metadata)."""
-    return {"status": "reset", "counts": reset_demo_data()}

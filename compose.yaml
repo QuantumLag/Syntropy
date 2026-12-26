@@ -1,0 +1,26 @@
+# docker compose up -d --build
+# Put the settings in .env first (see .env.example); SITE_ADDRESS gives you HTTPS.
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      PUBLIC_URL: ${PUBLIC_URL:-}
+    volumes:
+      - data:/data
+
+  web:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [app]
+    ports: ["80:80", "443:443"]
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-:80}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+
+volumes:
+  data:
+  certificates:

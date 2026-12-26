@@ -243,3 +243,35 @@ class UpdateRow extends StatelessWidget {
         ]),
       );
 }
+
+/// Asks before something that can't be taken back, or that affects other people.
+Future<bool> confirm(BuildContext context,
+        {required String title,
+        required String message,
+        required String action,
+        bool danger = false}) async =>
+    await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420), child: Text(message)),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text("Cancel")),
+          FilledButton(
+              style: danger ? FilledButton.styleFrom(backgroundColor: AppColors.accentRed) : null,
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(action)),
+        ],
+      ),
+    ) ==
+    true;
+
+class ErrorText extends StatelessWidget {
+  final String text;
+  const ErrorText(this.text, {super.key});
+
+  @override
+  Widget build(BuildContext context) =>
+      Text(text, style: AppTextStyles.bodySmall.copyWith(color: AppColors.accentRed));
+}

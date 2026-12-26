@@ -11,6 +11,8 @@ import 'package:syntropy/presentation/common/ui.dart';
 import 'package:syntropy/presentation/map/map_screen.dart';
 import 'package:syntropy/presentation/map/widgets/detail_drawer.dart';
 import 'package:syntropy/presentation/settings/settings_screen.dart';
+import 'package:syntropy/presentation/shell/widgets/data_bar.dart';
+import 'package:syntropy/presentation/shell/widgets/getting_started.dart';
 import 'package:syntropy/presentation/shell/widgets/incident_list.dart';
 import 'package:syntropy/presentation/upload/upload_bottom_sheet.dart';
 import 'package:syntropy/presentation/vault/vault_screen.dart';
@@ -40,6 +42,8 @@ class _ShellLayoutState extends State<ShellLayout> {
   bool _loading = false;
   String? _error;
   Timer? _timer;
+  final _changes = ValueNotifier(0); // tells pages opened on top about new data
+  final _isDemo = Session.instance.isDemo;
 
   IncidentModel? get _selected =>
       _data?.incidents.where((i) => i.reportId == _selectedId).firstOrNull;
@@ -55,13 +59,15 @@ class _ShellLayoutState extends State<ShellLayout> {
   @override
   void dispose() {
     _timer?.cancel();
+    _changes.dispose();
     Session.instance.removeListener(_onSession);
     super.dispose();
   }
 
   void _onSession() {
     // Coordinators have no unsent work to protect, so just ask them to sign in.
-    if (Session.instance.expired) Session.instance.signOut();
+    if (!Session.instance.expired) return;
+    _isDemo ? Session.instance.leaveDemo() : Session.instance.signOut();
   }
 
   Future<void> _load() async {
@@ -69,11 +75,22 @@ class _ShellLayoutState extends State<ShellLayout> {
     setState(() => _loading = true);
     try {
       final d = await ApiService.fetchDashboard();
-      if (mounted) {
-        setState(() {
-          _data = d;
-          _error = null;
-        });
+      if (!mounted) return;
+      final known = _data?.incidents.map((i) => i.reportId).toSet();
+      final fresh = known == null
+          ? const <IncidentModel>[]
+          : d.incidents.where((i) => !known.contains(i.reportId)).toList();
+      setWorkingArea(d.organisation);
+      setState(() {
+        _data = d;
+        _error = null;
+      });
+      _changes.value++;
+      if (fresh.isNotEmpty) {
+        showToast(
+          context,
+          fresh.length == 1 ? "New report: ${fresh.first.location}" : "${fresh.length} new reports",
+        );
       }
     } catch (e) {
       if (mounted) setState(() => _error = e.toString());
@@ -82,10 +99,18 @@ class _ShellLayoutState extends State<ShellLayout> {
     }
   }
 
+  /// Like [_load], but never settles for a refresh that began before a change.
+  Future<void> _reload() async {
+    while (_loading) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    if (mounted) await _load();
+  }
+
   Future<void> _run(Future<void> Function() action, String done) async {
     try {
       await action();
-      await _load();
+      await _reload();
       if (mounted) showToast(context, done);
     } catch (e) {
       if (mounted) showToast(context, "$e", error: true);
@@ -93,47 +118,50 @@ class _ShellLayoutState extends State<ShellLayout> {
   }
 
   Future<void> _deploy(IncidentModel i, List<VolunteerModel> team) => _run(
-      () => ApiService.deployTeam(i.reportId!, team.map((v) => v.id).toList(),
-          leadId: team.where((v) => v.isLead).map((v) => v.id).firstOrNull),
-      "Team sent to ${i.location}");
+    () => ApiService.deployTeam(
+      i.reportId!,
+      team.map((v) => v.id).toList(),
+      leadId: team.where((v) => v.isLead).map((v) => v.id).firstOrNull,
+    ),
+    "Team sent to ${i.location}",
+  );
 
   Future<void> _setStatus(IncidentModel i, String status) => _run(
-      () => ApiService.setStatus(i.reportId!, status),
-      status == 'resolved' ? "Incident resolved" : "Incident reopened");
+    () => ApiService.setStatus(i.reportId!, status),
+    status == 'resolved' ? "Incident resolved" : "Incident reopened",
+  );
 
   Future<void> _resetDemo() async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text("Reset demo data?"),
-        content: const Text(
-            "This deletes every report, file record and volunteer change, and restores the original demo data."),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text("Cancel")),
-          FilledButton(
-              style: FilledButton.styleFrom(backgroundColor: AppColors.accentRed),
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text("Reset")),
-        ],
-      ),
-    );
-    if (ok != true) return;
+    if (!await confirm(
+      context,
+      title: "Reset demo data?",
+      message:
+          "This deletes everything added to the demo and restores the original samples. Real data isn't affected.",
+      action: "Reset",
+      danger: true,
+    )) {
+      return;
+    }
     setState(() => _selectedId = null);
     await _run(ApiService.resetDemo, "Demo data restored");
   }
 
   Future<void> _newReport() async {
     final r = await showModalBottomSheet<IncidentModel>(
-        context: context,
-        isScrollControlled: true,
-        constraints: const BoxConstraints(maxWidth: 620),
-        builder: (_) => const UploadBottomSheet());
+      context: context,
+      isScrollControlled: true,
+      constraints: const BoxConstraints(maxWidth: 620),
+      builder: (_) => const UploadBottomSheet(),
+    );
     if (r == null || !mounted) return;
     await _load();
     if (!mounted) return;
     setState(() => _tab = 0);
     _open(r.reportId!);
-    showToast(context, "Report added: ${r.priority.label.toLowerCase()} priority, ${r.cluster.label}");
+    showToast(
+      context,
+      "Report added: ${r.priority.label.toLowerCase()} priority, ${r.cluster.label}",
+    );
   }
 
   bool get _isPhone => MediaQuery.sizeOf(context).width < 760;
@@ -147,7 +175,13 @@ class _ShellLayoutState extends State<ShellLayout> {
       context,
       MaterialPageRoute(
         builder: (ctx) => Scaffold(
-          body: SafeArea(child: _detail(id, onClose: () => Navigator.pop(ctx)) ?? const SizedBox()),
+          body: SafeArea(
+            child: ValueListenableBuilder(
+              valueListenable: _changes,
+              builder: (_, _, _) =>
+                  _detail(id, onClose: () => Navigator.pop(ctx)) ?? const SizedBox(),
+            ),
+          ),
         ),
       ),
     );
@@ -168,6 +202,11 @@ class _ShellLayoutState extends State<ShellLayout> {
         await _setStatus(i, s);
         if (_isPhone) onClose();
       },
+      onChanged: _reload,
+      onDelete: () {
+        onClose();
+        _run(() => ApiService.deleteIncident(i.reportId!), "Incident deleted");
+      },
     );
   }
 
@@ -180,122 +219,192 @@ class _ShellLayoutState extends State<ShellLayout> {
             icon: Icons.cloud_off_outlined,
             text: d == null ? _error! : "$_error Showing data from ${timeAgo(d.fetchedAt)}.",
             actionLabel: "Try again",
-            onAction: _load);
+            onAction: _load,
+          );
 
     final Widget body = d == null
         ? (_error == null
-            ? const Center(child: CircularProgressIndicator())
-            : EmptyState(
-                icon: Icons.cloud_off_outlined,
-                title: "Can't reach the server",
-                message: "Check that the backend is running at ${ApiService.baseUrl}.",
-                actionLabel: "Try again",
-                onAction: _load))
+              ? const Center(child: CircularProgressIndicator())
+              : EmptyState(
+                  icon: Icons.cloud_off_outlined,
+                  title: "Can't reach the server",
+                  message: "Check that the backend is running at ${ApiService.baseUrl}.",
+                  actionLabel: "Try again",
+                  onAction: _load,
+                ))
         : switch (_tab) {
             0 => _isPhone ? _phoneIncidents(d) : _wideIncidents(d),
-            1 => VolunteersScreen(volunteers: d.volunteers),
-            2 => VaultScreen(files: d.files, onRefresh: _load),
+            1 => VolunteersScreen(volunteers: d.volunteers, onChanged: _reload),
+            2 => VaultScreen(files: d.files, incidents: d.incidents, onRefresh: _reload),
             3 => AnalyticsScreen(incidents: d.incidents, files: d.files, volunteers: d.volunteers),
-            _ => SettingsScreen(health: d.health, online: _error == null, onResetDemo: _resetDemo),
+            _ => SettingsScreen(
+              data: d,
+              online: _error == null,
+              onResetDemo: _resetDemo,
+              onChanged: _reload,
+            ),
           };
-    final page = Column(children: [?notice, Expanded(child: body)]);
+    final page = Column(
+      children: [
+        ?notice,
+        Expanded(child: body),
+      ],
+    );
+    final bar = DataBar(
+      organisation: (d?.organisation['name'] ?? '').toString(),
+      demoAvailable: d?.system['demo'] != false,
+    );
 
     if (_isPhone) {
-      return Scaffold(
-        appBar: _tab == 0
-            ? AppBar(title: const Text("Incidents"), actions: [
-                IconButton(
-                    tooltip: _phoneMap ? "Show list" : "Show map",
-                    onPressed: () => setState(() => _phoneMap = !_phoneMap),
-                    icon: Icon(_phoneMap ? Icons.list : Icons.map_outlined)),
-                const SizedBox(width: 4),
-              ])
-            : null,
-        body: SafeArea(child: page),
-        floatingActionButton: _tab == 0
-            ? FloatingActionButton(
-                onPressed: _newReport,
-                tooltip: "New report",
-                backgroundColor: AppColors.accent,
-                foregroundColor: Colors.white,
-                child: const Icon(Icons.add))
-            : null,
-        bottomNavigationBar: NavigationBar(
-          selectedIndex: _tab,
-          onDestinationSelected: (i) => setState(() => _tab = i),
-          destinations: [
-            for (final t in _tabs)
-              NavigationDestination(icon: Icon(t.$1), selectedIcon: Icon(t.$2), label: t.$3),
-          ],
-        ),
+      return Column(
+        children: [
+          bar,
+          Expanded(
+            child: MediaQuery.removePadding(
+              context: context,
+              removeTop: true,
+              child: Scaffold(
+                appBar: _tab == 0
+                    ? AppBar(
+                        title: const Text("Incidents"),
+                        actions: [
+                          IconButton(
+                            tooltip: _phoneMap ? "Show list" : "Show map",
+                            onPressed: () => setState(() => _phoneMap = !_phoneMap),
+                            icon: Icon(_phoneMap ? Icons.list : Icons.map_outlined),
+                          ),
+                          const SizedBox(width: 4),
+                        ],
+                      )
+                    : null,
+                body: SafeArea(child: page),
+                floatingActionButton: _tab == 0
+                    ? FloatingActionButton(
+                        onPressed: _newReport,
+                        tooltip: "New report",
+                        backgroundColor: AppColors.accent,
+                        foregroundColor: Colors.white,
+                        child: const Icon(Icons.add),
+                      )
+                    : null,
+                bottomNavigationBar: NavigationBar(
+                  selectedIndex: _tab,
+                  onDestinationSelected: (i) => setState(() => _tab = i),
+                  destinations: [
+                    for (final t in _tabs)
+                      NavigationDestination(
+                        icon: Icon(t.$1),
+                        selectedIcon: Icon(t.$2),
+                        label: t.$3,
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
       );
     }
 
     return Scaffold(
-      body: Row(children: [
-        NavigationRail(
-          minWidth: 88,
-          labelType: NavigationRailLabelType.all,
-          leading: const Padding(
-              padding: EdgeInsets.only(top: 12, bottom: 16), child: AppLogo(size: 38)),
-          selectedIndex: _tab,
-          onDestinationSelected: (i) => setState(() => _tab = i),
-          destinations: [
-            for (final t in _tabs)
-              NavigationRailDestination(
-                  icon: Icon(t.$1), selectedIcon: Icon(t.$2), label: Text(t.$3)),
-          ],
-        ),
-        const VerticalDivider(width: 1),
-        Expanded(child: page),
-      ]),
+      body: Column(
+        children: [
+          bar,
+          Expanded(
+            child: Row(
+              children: [
+                NavigationRail(
+                  minWidth: 88,
+                  labelType: NavigationRailLabelType.all,
+                  leading: const Padding(
+                    padding: EdgeInsets.only(top: 12, bottom: 16),
+                    child: AppLogo(size: 38),
+                  ),
+                  selectedIndex: _tab,
+                  onDestinationSelected: (i) => setState(() => _tab = i),
+                  destinations: [
+                    for (final t in _tabs)
+                      NavigationRailDestination(
+                        icon: Icon(t.$1),
+                        selectedIcon: Icon(t.$2),
+                        label: Text(t.$3),
+                      ),
+                  ],
+                ),
+                const VerticalDivider(width: 1),
+                Expanded(child: page),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 
   Widget _list(DashboardData d) => IncidentList(
-      incidents: d.incidents, selectedId: _isPhone ? null : _selectedId, onTap: _open);
+    incidents: d.incidents,
+    selectedId: _isPhone ? null : _selectedId,
+    onTap: _open,
+    whenEmpty: GettingStarted(
+      hasVolunteers: d.volunteers.isNotEmpty,
+      onVolunteers: () => setState(() => _tab = 1),
+      onReport: _newReport,
+      onPhones: () => setState(() => _tab = 4),
+    ),
+  );
 
   Widget _map(DashboardData d) => MapScreen(
-      incidents: d.incidents.where((i) => i.status != IncidentStatus.resolved).toList(),
-      selectedId: _selectedId,
-      onIncidentTap: _open);
+    incidents: d.incidents.where((i) => i.status != IncidentStatus.resolved).toList(),
+    selectedId: _selectedId,
+    onIncidentTap: _open,
+  );
 
   Widget _phoneIncidents(DashboardData d) => _phoneMap ? _map(d) : _list(d);
 
   Widget _wideIncidents(DashboardData d) {
-    final detail =
-        _selected == null ? null : _detail(_selectedId!, onClose: () => setState(() => _selectedId = null));
-    return LayoutBuilder(builder: (context, box) {
-      // On small laptops the details replace the map instead of squeezing it.
-      final roomForAll = box.maxWidth >= 1080;
-      return Row(children: [
-        SizedBox(
-          width: 340,
-          child: ColoredBox(
-            color: AppColors.backgroundSecondary,
-            child: Column(children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 16, 12, 8),
-                child: Row(children: [
-                  Expanded(child: Text("Incidents", style: AppTextStyles.h1)),
-                  FilledButton.icon(
-                      style: FilledButton.styleFrom(minimumSize: const Size(0, 40)),
-                      onPressed: _newReport,
-                      icon: const Icon(Icons.add, size: 18),
-                      label: const Text("Report")),
-                ]),
+    final detail = _selected == null
+        ? null
+        : _detail(_selectedId!, onClose: () => setState(() => _selectedId = null));
+    return LayoutBuilder(
+      builder: (context, box) {
+        // On small laptops the details replace the map instead of squeezing it.
+        final roomForAll = box.maxWidth >= 1080;
+        return Row(
+          children: [
+            SizedBox(
+              width: 340,
+              child: ColoredBox(
+                color: AppColors.backgroundSecondary,
+                child: Column(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 16, 12, 8),
+                      child: Row(
+                        children: [
+                          Expanded(child: Text("Incidents", style: AppTextStyles.h1)),
+                          FilledButton.icon(
+                            style: FilledButton.styleFrom(minimumSize: const Size(0, 40)),
+                            onPressed: _newReport,
+                            icon: const Icon(Icons.add, size: 18),
+                            label: const Text("Report"),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Expanded(child: _list(d)),
+                  ],
+                ),
               ),
-              Expanded(child: _list(d)),
-            ]),
-          ),
-        ),
-        const VerticalDivider(width: 1),
-        if (detail == null || roomForAll) Expanded(child: _map(d)),
-        if (detail != null) ...[
-          if (roomForAll) const VerticalDivider(width: 1),
-          roomForAll ? SizedBox(width: 420, child: detail) : Expanded(child: detail),
-        ],
-      ]);
-    });
+            ),
+            const VerticalDivider(width: 1),
+            if (detail == null || roomForAll) Expanded(child: _map(d)),
+            if (detail != null) ...[
+              if (roomForAll) const VerticalDivider(width: 1),
+              roomForAll ? SizedBox(width: 420, child: detail) : Expanded(child: detail),
+            ],
+          ],
+        );
+      },
+    );
   }
 }

@@ -184,7 +184,54 @@ ngo-ai-platform/
 ```
 
 One address serves everything: http://localhost:8000. Your account decides what you see.
-Demo accounts: `coordinator` / `syntropy2024`, volunteers `rahul`, `sara`, `meera`… / `field2024`.
+
+### First start
+
+The app asks for the name of your organisation and creates the first account. In a browser on the computer
+that runs the server nothing else is needed; from any other device it also asks for the setup code printed
+in the server's window, so nobody else can claim your server.
+
+That first account is an **admin**. Under **Settings** admins add other coordinators, set where the
+organisation works, and download backups. Everyone can change their own password.
+
+### Real data and the demo
+
+The switch at the top of the app moves between two sets that never mix:
+
+- **Real data**: starts empty, in `data/live.db` (or Firestore, if a key is configured).
+- **Demo**: sample incidents around Bengaluru and fictional volunteers, in `data/demo.db`.
+
+It only changes what *you* see, so you can show the demo while volunteers keep sending real reports. The demo
+needs no account, which means anyone who can open the app can open it. `DEMO_MODE=off` removes it.
+
+### Backups
+
+- The server keeps a daily copy of the database for 14 days in `data/backups/`.
+- **Settings → Full backup** downloads the database and all files. Store it on another device; it contains
+  personal details.
+- `python -m app.manage restore <file>` puts a backup back (stop the server first; the current data is kept
+  beside it), and `python -m app.manage reset-password <username>` helps an admin who is locked out.
+
+### When Gemini is unavailable
+
+Reports are saved at once with keyword scoring and stay in line. The server tries again every five minutes and
+replaces the scores when Gemini answers, without touching anything a person has edited.
+
+### Volunteers
+
+**Volunteers → Add** creates one account; **Import** reads an Excel or CSV file with the columns
+Name, Phone, Skill, Experience, Area, Languages, Equipment (only Name is required). Everyone gets their
+own username and password, shown once. Open a volunteer to edit them, set a new password or remove them.
+
+### Locations
+
+A position comes from the phone's GPS, coordinates written in the report, a place-name lookup, or a
+coordinator marking the map, and the app says which. If a name can't be found, or fits several distant
+places, the report says **Location not confirmed** and no distance is shown.
+
+Lookups send the place name, nothing else, to OpenStreetMap's Nominatim, at most one per second.
+Places in your organisation's area (**Settings → Organisation**) come first, and incidents outside it are marked.
+Set `GEOCODER_URL=off` to stop this, or point it at your own server.
 
 ### Volunteers on phones
 
@@ -227,6 +274,40 @@ flutter build web                                      # served by the backend a
 > `flutter build web` fails in a native-asset build hook. Run Flutter via the 8.3 short path
 > (`C:\Users\FIRSTL~1\flutter\bin\flutter.bat`) — `start.ps1` does this automatically.
 
+### Hosting it for real
+
+A server with Docker and a domain name pointing at it is enough:
+
+```bash
+cp .env.example .env        # fill in GEMINI_API_KEY, SITE_ADDRESS, PUBLIC_URL and COORDINATOR_PASSWORD
+docker compose up -d --build
+```
+
+Caddy gets and renews the HTTPS certificate. Data lives in the `data` volume. Copy a full backup elsewhere
+regularly. Point an uptime monitor at `/health`.
+
+### Signing the Android app
+
+Without your own key the app is signed with the debug key of the computer that built it. That works for trying
+it out. Before giving it to real volunteers, make a key once and keep it safe:
+
+```bash
+keytool -genkey -v -keystore syntropy.jks -keyalg RSA -keysize 2048 -validity 10000 -alias syntropy
+```
+
+Then create `ngo_dashboard/android/key.properties` (git ignores it) with `storeFile` (full path), `storePassword`,
+`keyAlias` and `keyPassword`. A phone that has the debug-signed app must uninstall it first, which deletes reports
+it hasn't sent yet, so do this before the first real use.
+
+### Tests
+
+```bash
+pip install -r requirements-dev.txt && python -m pytest
+cd ngo_dashboard && flutter test
+```
+
+GitHub runs these, builds the web app and starts the Docker image on every push (`.github/workflows/checks.yml`).
+
 ### Configuration (`.env`, see `.env.example`)
 
 | Variable | Purpose |
@@ -234,9 +315,11 @@ flutter build web                                      # served by the backend a
 | `GEMINI_API_KEY` | Google AI Studio key. Without a working key the app runs in **offline mode** (keyword-based scoring; images/audio can't be transcribed). |
 | `GEMINI_MODEL` | Defaults to `gemini-2.5-flash-lite`. |
 | `NGO_MISSION` | `Emergency` boosts WASH/Health priority ×1.2. |
-| `COORDINATOR_PASSWORD`, `VOLUNTEER_PASSWORD` | Replace the public demo passwords. Required for `-Public`. All volunteers share one password for now. |
+| `COORDINATOR_USERNAME`, `COORDINATOR_PASSWORD` | Create the first admin on a hosted server, instead of the setup screen. |
+| `DEMO_MODE` | `off` removes the demo. |
+| `GEOCODER_URL`, `GEOCODER_COUNTRY` | Place lookup server (`off` disables it), and an optional country limit such as `in`. |
 | `PUBLIC_URL` | Address phones use when the server is hosted publicly. |
-| `FIREBASE_KEY_PATH` | Service-account JSON (default `firebase_key.json`). **Optional** — without it data is stored in `data/local_db.json`, seeded with demo incidents and volunteers. Delete that file to reset. |
+| `FIREBASE_KEY_PATH` | Service-account JSON (default `firebase_key.json`). **Optional**: keeps real data in Firestore. Demo data always stays local. |
 | `FIREBASE_STORAGE_BUCKET` | Optional; also copy raw uploads to Firebase Storage. |
 
 The dashboard's **Settings** tab shows which datastore and AI mode are active.
@@ -252,12 +335,23 @@ All data endpoints need `Authorization: Bearer <token>` from `/auth/login`.
 | GET | `/reports` | All reports, highest priority first |
 | GET | `/reports/{id}/briefing` | Volunteer matching (1 lead + 2 support) + AI strategic briefing (cached; `?refresh=true`) |
 | POST | `/reports/{id}/deploy` | Deploy a team (`{"volunteer_ids": [...]}`) |
-| POST | `/reports/{id}/status` | `pending_review` / `deployed` / `resolved` |
+| POST | `/reports/{id}/status` | `pending_review` (reopen) / `resolved` |
 | POST | `/reports/{id}/updates` | Volunteer progress and notes; safe to retry with the same `client_id` |
 | POST | `/sync/bundle` | Import a file of unsent work from a volunteer's phone |
-| GET | `/volunteers` | Volunteer registry |
+| PUT | `/reports/{id}/location` | Set a position: `{"location": "place name"}` or `{"latitude", "longitude"}` |
+| GET / POST | `/volunteers` | Volunteer registry / add one (returns the password once) |
+| POST | `/volunteers/import` | Add volunteers from a `.csv` or `.xlsx` file |
+| PUT / DELETE | `/volunteers/{id}` | Edit / remove |
+| POST | `/volunteers/{id}/password` | Set a new password and sign the volunteer out |
+| POST | `/auth/setup` · `/auth/demo` · `/auth/password` | First account · open the demo · change your password |
+| PUT / DELETE | `/reports/{id}` | Correct an incident / delete it with its file |
+| POST | `/reports/{id}/analyse` | Run the Gemini analysis again |
+| GET / POST | `/staff`, PUT / DELETE `/staff/{id}` | Coordinator accounts (admins) |
+| GET / PUT | `/organisation` | Name and working area |
+| GET | `/activity` | Who did what |
+| POST | `/exports/{file}/link` | Short-lived link to `incidents.csv`, `volunteers.csv` or `backup.zip` |
 | GET | `/files/search?query=` · `/files/{id}/download` | Raw-file vault |
-| GET | `/health` | Datastore + AI status |
+| GET | `/health` · `/system` | For uptime checks · datastore and AI status |
 
 ---
 

@@ -1,12 +1,9 @@
-import json
 import math
-import random
-from pathlib import Path
 
 from app.services.firebase_service import get_db
 
-BANGALORE_LAT = 12.9716
-BANGALORE_LNG = 77.5946
+CLUSTERS = ["WASH", "Health", "Protection", "Education", "Food Security", "Shelter", "Logistics"]
+OUT_OF_REACH_KM = 200
 
 
 def _to_float(value):
@@ -24,31 +21,20 @@ def _cluster_specialty_match(cluster: str, specialty: str) -> bool:
 
 	aliases = {
 		"wash": ["wash", "water", "sanitation", "hygiene"],
-		"logistics": ["logistics", "supply", "driver", "transport"],
-		"shelter": ["shelter", "construction", "engineer"],
-		"food security": ["food", "nutrition"],
-		"health": ["health", "medicine", "medical", "doctor", "nurse", "emergency"],
+		"logistics": ["logistics", "supply", "driver", "driving", "transport"],
+		"shelter": ["shelter", "construction", "engineer", "carpent"],
+		"food security": ["food", "nutrition", "cook"],
+		"health": ["health", "medicine", "medical", "doctor", "nurs", "paramedic", "first aid", "emergency"],
 		"protection": ["protection", "safety", "security"],
-		"education": ["education", "teacher", "learning"],
+		"education": ["education", "teach", "learning"],
 	}
 	tokens = aliases.get(c, [c])
 	return any(token in s for token in tokens)
 
 
-def _generate_mock_coords(base_lat: float, base_lng: float, seed: str | None = None) -> tuple[float, float]:
-	rng = random.Random(seed or "bangalore-default")
-	# ~5-10km spread around the base coordinates.
-	lat = base_lat + rng.uniform(-0.09, 0.09)
-	lng = base_lng + rng.uniform(-0.09, 0.09)
-	return lat, lng
-
-
-def _ensure_coords(entity: dict, base_lat: float = BANGALORE_LAT, base_lng: float = BANGALORE_LNG, seed: str | None = None) -> tuple[float, float]:
-	lat = _to_float(entity.get("latitude"))
-	lng = _to_float(entity.get("longitude"))
-	if lat is not None and lng is not None:
-		return lat, lng
-	return _generate_mock_coords(base_lat, base_lng, seed=seed)
+def _coords(entity: dict) -> tuple[float, float] | None:
+	lat, lng = _to_float(entity.get("latitude")), _to_float(entity.get("longitude"))
+	return None if lat is None or lng is None else (lat, lng)
 
 
 def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -66,24 +52,7 @@ def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
 
 
 def _load_volunteer_roster() -> list[dict]:
-	db = get_db()
-	volunteers = []
-	try:
-		docs = db.collection("volunteers").stream()
-		for doc in docs:
-			volunteers.append({**(doc.to_dict() or {}), "id": doc.id})
-	except Exception as e:
-		print(f"Failed to load volunteers from Firestore: {e}")
-	
-	if not volunteers:
-		# Fallback to local json
-		project_root = Path(__file__).resolve().parents[2]
-		roster_path = project_root / "reference_data" / "volunteer_roster.json"
-		if roster_path.exists():
-			with roster_path.open("r", encoding="utf-8") as fp:
-				data = json.load(fp)
-				volunteers = data if isinstance(data, list) else []
-	return volunteers
+	return [{**(d.to_dict() or {}), "id": d.id} for d in get_db().collection("volunteers").stream()]
 
 
 def get_strategic_matches(incident_id: str, incident: dict = None) -> dict:
@@ -97,17 +66,7 @@ def get_strategic_matches(incident_id: str, incident: dict = None) -> dict:
 		
 	incident["id"] = incident_id
 
-	had_coords = _to_float(incident.get("latitude")) is not None and _to_float(incident.get("longitude")) is not None
-	incident_lat, incident_lng = _ensure_coords(incident, BANGALORE_LAT, BANGALORE_LNG, seed=f"incident-{incident_id}")
-	incident["latitude"] = incident_lat
-	incident["longitude"] = incident_lng
-
-	# Backfill coordinates for future realtime stream consumption, skip for demo.
-	if not had_coords and not incident_id.startswith("demo-"):
-		db = get_db()
-		report_ref = db.collection("reports").document(incident_id)
-		report_ref.update({"latitude": incident_lat, "longitude": incident_lng})
-
+	at = _coords(incident)
 	volunteers = _load_volunteer_roster()
 	incident_cluster = (incident.get("un_cluster") or "").strip()
 
@@ -129,24 +88,25 @@ def get_strategic_matches(incident_id: str, incident: dict = None) -> dict:
 				v = {**v, "cross_cluster": True}
 				filtered.append(v)
 
-	# Step 2: Proximity Sort
+	# Step 2: Proximity Sort. A distance is only given when both positions are known.
 	scored: list[dict] = []
 	for volunteer in filtered:
-		name = volunteer.get("name", "volunteer")
-		vlat, vlng = _ensure_coords(volunteer, incident_lat, incident_lng, seed=f"volunteer-{name}")
-		distance_km = _haversine_km(incident_lat, incident_lng, vlat, vlng)
-		scored.append(
-			{
-				**volunteer,
-				"latitude": vlat,
-				"longitude": vlng,
-				"distance_km": round(distance_km, 2),
-			}
-		)
+		where = _coords(volunteer)
+		distance_km = round(_haversine_km(*at, *where), 2) if at and where else None
+		scored.append({**volunteer, "distance_km": distance_km})
 
-	# Specialists first, then nearest.
-	sorted_matches = sorted(scored, key=lambda x: (bool(x.get("cross_cluster")), x["distance_km"]))
-	
+	# Out-of-reach people last, then specialists first, nearest, and least busy.
+	sorted_matches = sorted(
+		scored,
+		key=lambda x: (
+			(x["distance_km"] or 0) > OUT_OF_REACH_KM,
+			bool(x.get("cross_cluster")),
+			x["distance_km"] is None,
+			x["distance_km"] or 0,
+			x.get("active_missions") or 0,
+		),
+	)
+
 	# Step 3: Team Assignment Logic (1 Lead + 2 Support)
 	top_matches = []
 	lead_assigned = False

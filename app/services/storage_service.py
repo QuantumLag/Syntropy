@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -11,7 +12,25 @@ from app.services.firebase_service import backend_name, get_db
 logger = logging.getLogger(__name__)
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
-LOCAL_UPLOAD_DIR = _PROJECT_ROOT / "uploads" / "raw_files"
+LOCAL_UPLOAD_DIR = Path(os.getenv("UPLOAD_DIR") or _PROJECT_ROOT / "uploads" / "raw_files")
+
+
+def local_path(meta: dict) -> Path | None:
+    """Where the file is now, which changes when the data moves to another computer."""
+    stored = meta.get("localPath")
+    if not stored:
+        return None
+    if Path(stored).is_file():
+        return Path(stored)
+    moved = LOCAL_UPLOAD_DIR / stored.replace("\\", "/").rsplit("/", 1)[-1]
+    return moved if moved.is_file() else None
+
+
+def _safe_name(name: str) -> str:
+    """Works as a file name on every system, whatever the phone called it."""
+    name = re.sub(r'[\x00-\x1f<>:"/\\|?*]', "_", name).strip(" .")
+    stem, ext = os.path.splitext(name)
+    return (stem[:80] + ext[:10]) or "file"
 
 
 def _file_type(file_name: str) -> str:
@@ -29,14 +48,14 @@ def _file_type(file_name: str) -> str:
 
 class StorageService:
     @staticmethod
-    def save_bytes(content: bytes, file_name: str, content_type: str | None, uploaded_by: str = "demo_user", file_id: str | None = None) -> dict:
+    def save_bytes(content: bytes, file_name: str, content_type: str | None, uploaded_by: str = "Coordinator", file_id: str | None = None) -> dict:
         """Save a file to the local vault (and Firebase Storage when configured)."""
         file_id = file_id or str(uuid.uuid4())
         file_name = os.path.basename(file_name or "unknown") or "unknown"
 
         LOCAL_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-        local_path = LOCAL_UPLOAD_DIR / f"{file_id}_{file_name}"
-        local_path.write_bytes(content)
+        path = LOCAL_UPLOAD_DIR / f"{file_id}_{_safe_name(file_name)}"
+        path.write_bytes(content)
         file_url = f"/files/{file_id}/download"
 
         if backend_name() == "firestore" and os.getenv("FIREBASE_STORAGE_BUCKET"):
@@ -59,16 +78,13 @@ class StorageService:
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "isProcessed": False,
             "url": file_url,
-            "localPath": str(local_path),
+            "localPath": str(path),
         }
-        try:
-            get_db().collection("raw_files").document(file_id).set(metadata)
-        except Exception as e:
-            logger.error("Saving raw_files metadata failed: %s", e)
+        get_db().collection("raw_files").document(file_id).set(metadata)
         return metadata
 
     @staticmethod
-    async def upload_file(file: UploadFile, uploaded_by: str = "demo_user") -> dict:
+    async def upload_file(file: UploadFile, uploaded_by: str = "Coordinator") -> dict:
         content = await file.read()
         return StorageService.save_bytes(content, file.filename or "unknown", file.content_type, uploaded_by)
 
@@ -87,9 +103,9 @@ class StorageService:
             data = doc.to_dict() or {}
             doc_ref.delete()
 
-            local_path = data.get("localPath")
-            if local_path and Path(local_path).resolve().is_relative_to(LOCAL_UPLOAD_DIR.resolve()):
-                Path(local_path).unlink(missing_ok=True)
+            path = local_path(data)
+            if path and path.resolve().is_relative_to(LOCAL_UPLOAD_DIR.resolve()):
+                path.unlink(missing_ok=True)
 
             url = data.get("url", "")
             if url.startswith("gs://"):
@@ -106,16 +122,11 @@ class StorageService:
 
     @staticmethod
     def search_files(query: str) -> list:
-        try:
-            q_lower = (query or "").lower()
-            results = []
-            for doc in get_db().collection("raw_files").stream():
-                data = doc.to_dict() or {}
-                if not q_lower or q_lower in data.get("fileName", "").lower() or q_lower in data.get("fileType", "").lower():
-                    data.pop("localPath", None)
-                    results.append(data)
-            results.sort(key=lambda x: x.get("timestamp", ""), reverse=True)
-            return results
-        except Exception as e:
-            logger.error("Search files failed: %s", e)
-            return []
+        q = (query or "").lower()
+        results = []
+        for doc in get_db().collection("raw_files").stream():
+            data = doc.to_dict() or {}
+            if q in data.get("fileName", "").lower() or q in data.get("fileType", "").lower():
+                data.pop("localPath", None)
+                results.append(data)
+        return sorted(results, key=lambda x: x.get("timestamp", ""), reverse=True)

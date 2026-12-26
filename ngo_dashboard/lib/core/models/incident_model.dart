@@ -126,8 +126,11 @@ class IncidentModel {
   final String description;
   final DateTime reportedAt;
   final IncidentStatus status;
-  final double latitude;
-  final double longitude;
+  final double? latitude; // null when nobody knows where it is
+  final double? longitude;
+  final String? locationSource; // gps | document | place_name | map
+  final String? locationMatch; // what the place name was matched to
+  final bool locationPending; // the lookup is waiting for a connection
   final double miraScore; // 0–100
   final double severityScore; // 0–40
   final double urgencyScore; // 0–40
@@ -142,12 +145,16 @@ class IncidentModel {
   final String? reportId;
   final String? aiMode; // "gemini" | "offline-heuristic" | "partial-heuristic"
   final String? sourceFile;
+  final String? photoUrl; // when the report came in as a photo
   final String? gapAnalysis;
   final double? certainty; // 0-10
   final List<MissionUpdate> missionUpdates;
   final List<String> deployedTeam;
+  final bool analysisPending; // scored by keywords until Gemini has read it
+  final bool outsideArea; // away from where the organisation works
 
   bool get isLive => reportId != null;
+  bool get hasLocation => latitude != null && longitude != null;
 
   IncidentModel({
     required this.id,
@@ -171,10 +178,16 @@ class IncidentModel {
     this.reportId,
     this.aiMode,
     this.sourceFile,
+    this.photoUrl,
     this.gapAnalysis,
     this.certainty,
     this.missionUpdates = const [],
     this.deployedTeam = const [],
+    this.locationSource,
+    this.locationMatch,
+    this.locationPending = false,
+    this.analysisPending = false,
+    this.outsideArea = false,
   });
 
   IncidentModel withUpdate(MissionUpdate u) => IncidentModel(
@@ -199,10 +212,16 @@ class IncidentModel {
         reportId: reportId,
         aiMode: aiMode,
         sourceFile: sourceFile,
+        photoUrl: photoUrl,
         gapAnalysis: gapAnalysis,
         certainty: certainty,
         missionUpdates: [...missionUpdates, u],
         deployedTeam: deployedTeam,
+        locationSource: locationSource,
+        locationMatch: locationMatch,
+        locationPending: locationPending,
+        analysisPending: analysisPending,
+        outsideArea: outsideArea,
       );
 }
 
@@ -272,9 +291,11 @@ class VolunteerModel {
   final String name;
   final String initials; // 2 letters
   final List<String> skills; // e.g. ["Medical", "WASH"]
-  final double latitude;
-  final double longitude;
-  final double distanceKm;
+  final double? latitude;
+  final double? longitude;
+  final double? distanceKm; // null when either position is unknown
+  final String? locationMatch;
+  final bool locationPending;
   final bool isAvailable;
   final int activeDeployments; // 0–3
   final bool isLead;
@@ -308,6 +329,8 @@ class VolunteerModel {
     this.missionsCompleted = 0,
     this.phone,
     this.languages = const [],
+    this.locationMatch,
+    this.locationPending = false,
   });
 
   VolunteerModel withStatus(String status) => copyWith(status: status);
@@ -345,6 +368,8 @@ class VolunteerModel {
       missionsCompleted: missionsCompleted,
       phone: phone,
       languages: languages,
+      locationMatch: locationMatch,
+      locationPending: locationPending,
     );
   }
 }
@@ -356,6 +381,7 @@ class ReportFile {
   final DateTime uploadedAt;
   final bool isProcessing;
   final String? linkedIncidentId;
+  final String? reportId; // the report this file belongs to
   final String? url;
   final int? sizeBytes;
 
@@ -366,6 +392,7 @@ class ReportFile {
     required this.uploadedAt,
     required this.isProcessing,
     this.linkedIncidentId,
+    this.reportId,
     this.url,
     this.sizeBytes,
   });

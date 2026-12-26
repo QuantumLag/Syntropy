@@ -11,7 +11,7 @@ router = APIRouter(tags=["connect"])
 
 _DASHBOARD = Path(__file__).resolve().parents[2] / "ngo_dashboard"
 WEB_BUILD = _DASHBOARD / "build" / "web"
-APK = _DASHBOARD / "build" / "app" / "outputs" / "flutter-apk" / "app-release.apk"
+APK = Path(os.getenv("APK_PATH") or _DASHBOARD / "build" / "app" / "outputs" / "flutter-apk" / "app-release.apk")
 
 
 def _lan_ip() -> str | None:

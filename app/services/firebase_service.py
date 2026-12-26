@@ -1,88 +1,146 @@
+"""
+Datastore access, split into two workspaces that never mix:
+
+  live  the organisation's real data, in Firestore when a key is configured,
+        otherwise in data/live.db. Starts empty.
+  demo  sample incidents and fictional volunteers, always in data/demo.db.
+
+Which one a request uses is part of the person's sign-in, so someone can look at the
+demo while everyone else keeps working on real data.
+"""
+
 import logging
 import os
-from datetime import datetime, timedelta, timezone
+import threading
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
+
+import app.config  # noqa: F401  (loads .env before the settings below are read)
 
 logger = logging.getLogger(__name__)
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _DEFAULT_KEY_PATH = _PROJECT_ROOT / "firebase_key.json"
-_LOCAL_DB_PATH = _PROJECT_ROOT / "data" / "local_db.json"
+_DATA_DIR = Path(os.getenv("DATA_DIR") or _PROJECT_ROOT / "data")
 
-_db = None  # initialized lazily via initialize_firebase()
-_backend = "uninitialized"  # "firestore" | "local"
+WORKSPACES = ("demo", "live")
+
+_lock = threading.RLock()
+_stores: dict[str, tuple] = {}  # workspace -> (client, "firestore" | "local")
+_pinned: ContextVar[str | None] = ContextVar("workspace", default=None)
+
+
+def _key_path() -> Path:
+    return Path(os.getenv("FIREBASE_KEY_PATH") or _DEFAULT_KEY_PATH)
+
+
+def data_dir() -> Path:
+    return _DATA_DIR
+
+
+def demo_enabled() -> bool:
+    return (os.getenv("DEMO_MODE") or "on").strip().lower() not in ("off", "false", "0", "no")
+
+
+def workspace() -> str:
+    """The workspace this code should use. Real data unless a demo sign-in says otherwise."""
+    return _pinned.get() or "live"
+
+
+@contextmanager
+def pinned_workspace(name: str | None = None):
+    if name is not None and name not in WORKSPACES:
+        raise ValueError(f"Unknown workspace: {name}")
+    token = _pinned.set(name or workspace())
+    try:
+        yield
+    finally:
+        _pinned.reset(token)
+
+
+def _open_firestore():
+    key = _key_path()
+    if not key.exists():
+        return None
+    import firebase_admin
+    from firebase_admin import credentials, firestore
+
+    if not firebase_admin._apps:
+        bucket = os.getenv("FIREBASE_STORAGE_BUCKET")
+        firebase_admin.initialize_app(
+            credentials.Certificate(str(key)), {"storageBucket": bucket} if bucket else None
+        )
+    logger.info("Real data is stored in Firestore")
+    return firestore.client()
+
+
+def _open(name: str) -> tuple:
+    with _lock:
+        if name in _stores:
+            return _stores[name]
+        from app.services.local_store import LocalStore
+
+        if name == "live":
+            # A broken key must not silently send real reports to a different place.
+            client = _open_firestore()
+            entry = (client, "firestore") if client else (
+                LocalStore(_DATA_DIR / "live.db", _DATA_DIR / "live_db.json"), "local")
+        else:
+            store = LocalStore(_DATA_DIR / "demo.db", _DATA_DIR / "local_db.json")
+            if store.is_empty():
+                _seed_demo_data(store)
+            else:
+                _drop_invented_coordinates(store)
+            entry = (store, "local")
+        _stores[name] = entry
+        return entry
+
+
+def _drop_invented_coordinates(store) -> None:
+    """Older versions placed reports without a known location at a random point."""
+    with store.batch():
+        for doc in list(store.collection("reports").stream()):
+            r = doc.to_dict() or {}
+            if r.get("ai_mode") != "demo-seed" and r.get("latitude") is not None and not r.get("location_source"):
+                doc.reference.update({"latitude": None, "longitude": None, "location_lookup": "pending"})
+
+
+def initialize_firebase() -> None:
+    """Open the datastores (idempotent), so a problem shows up at start and not in the field."""
+    _open("live")
+    if demo_enabled():
+        _open("demo")
+
+
+def close_stores() -> None:
+    with _lock:
+        for client, kind in _stores.values():
+            if kind == "local":
+                client.close()
+        _stores.clear()
 
 
 def backend_name() -> str:
-    return _backend
+    return _open(workspace())[1]
 
 
-def initialize_firebase(key_path: str | os.PathLike | None = None) -> None:
-    """
-    Initialize the datastore (idempotent).
-
-    Uses Firebase Firestore when a service-account key is available
-    (FIREBASE_KEY_PATH env var or ./firebase_key.json). Otherwise falls back to a
-    local JSON store in ./data/local_db.json so the app works out of the box.
-    """
-    global _db, _backend
-    if _db is not None:
-        return
-
-    key = Path(key_path or os.getenv("FIREBASE_KEY_PATH") or _DEFAULT_KEY_PATH)
-    if key.exists():
-        try:
-            import firebase_admin
-            from firebase_admin import credentials, firestore
-
-            if not firebase_admin._apps:
-                options = {}
-                bucket = os.getenv("FIREBASE_STORAGE_BUCKET")
-                if bucket:
-                    options["storageBucket"] = bucket
-                firebase_admin.initialize_app(credentials.Certificate(str(key)), options or None)
-            _db = firestore.client()
-            _backend = "firestore"
-            logger.info("Firebase Firestore initialized from %s", key)
-            return
-        except Exception as e:
-            logger.error("Failed to initialize Firebase (%s). Falling back to local store.", e)
-
-    from app.services.local_store import LocalStore
-
-    _db = LocalStore(_LOCAL_DB_PATH)
-    _backend = "local"
-    logger.warning(
-        "firebase_key.json not found — using local JSON datastore at %s", _LOCAL_DB_PATH
-    )
-    if _db.is_empty():
-        _seed_demo_data(_db)
+def get_db():
+    return _open(workspace())[0]
 
 
 def _seed_demo_data(db) -> None:
-    """Populate an empty local store with the demo dataset."""
     from app.services.demo_seed import apply_seed
 
     with db.batch():
         counts = apply_seed(db)
-    logger.info("Seeded local store with demo data: %s", counts)
+    logger.info("Seeded demo data: %s", counts)
 
 
 def reset_demo_data() -> dict:
-    """Wipe reports, volunteers and the vault, then re-seed the demo dataset."""
+    """Restore the demo workspace. Never touches real data."""
     from app.services.demo_seed import apply_seed
 
-    db = get_db()
-    if _backend == "local":
-        with db.batch():
-            return apply_seed(db, wipe=True)
-    return apply_seed(db, wipe=True)
-
-
-def get_db():
-    """Returns the initialized datastore client, ensuring it exists."""
-    if _db is None:
-        initialize_firebase()
-    if _db is None:
-        raise RuntimeError("Datastore client is None after initialization attempt.")
-    return _db
+    db = _open("demo")[0]
+    with db.batch():
+        return apply_seed(db, wipe=True)

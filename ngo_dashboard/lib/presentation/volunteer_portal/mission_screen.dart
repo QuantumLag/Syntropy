@@ -48,10 +48,11 @@ class MissionScreen extends StatelessWidget {
   const MissionScreen({super.key, required this.controller, required this.reportId});
 
   Future<void> _directions(IncidentModel i) async {
-    final at = "${i.latitude},${i.longitude}";
+    // Without a confirmed position, let the maps app search for the place name.
+    final at = Uri.encodeComponent(i.hasLocation ? "${i.latitude},${i.longitude}" : i.location);
     final maps = Uri.parse("https://www.google.com/maps/dir/?api=1&destination=$at");
     // geo: opens whichever maps app is installed, which can navigate offline.
-    if (!kIsWeb && await launchUrl(Uri.parse("geo:$at?q=$at"))) return;
+    if (!kIsWeb && await launchUrl(Uri.parse("geo:${i.hasLocation ? at : "0,0"}?q=$at"))) return;
     await launchUrl(maps, mode: LaunchMode.externalApplication);
   }
 

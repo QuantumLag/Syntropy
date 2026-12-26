@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:syntropy/core/models/incident_model.dart';
 import 'package:syntropy/core/services/api_service.dart';
 import 'package:syntropy/core/services/session.dart';
 import 'package:syntropy/core/theme/app_colors.dart';
 import 'package:syntropy/core/theme/app_text_styles.dart';
 import 'package:syntropy/presentation/common/ui.dart';
+import 'package:syntropy/presentation/shell/widgets/data_bar.dart';
 import 'package:syntropy/presentation/volunteer_portal/mission_screen.dart';
 import 'package:syntropy/presentation/volunteer_portal/outbox_screen.dart';
 import 'package:syntropy/presentation/volunteer_portal/profile_tab.dart';
@@ -35,9 +37,35 @@ class VolunteerPortal extends StatefulWidget {
 class _VolunteerPortalState extends State<VolunteerPortal> {
   final _c = VolunteerController();
   int _tab = 0;
+  Set<String?>? _known; // missions already on screen
+
+  @override
+  void initState() {
+    super.initState();
+    _c.addListener(_onData);
+    _onData();
+  }
+
+  /// Says so when a coordinator sends this volunteer somewhere new.
+  void _onData() {
+    final active = _c.data?.missions.where((m) => m.isActive).toList();
+    if (active == null) return;
+    final fresh = _known == null
+        ? const <VolunteerMission>[]
+        : active.where((m) => !_known!.contains(m.incident.reportId)).toList();
+    _known = {...?_known, for (final m in active) m.incident.reportId};
+    if (fresh.isEmpty) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      HapticFeedback.heavyImpact();
+      showToast(context, "New mission: ${fresh.first.incident.location}");
+      setState(() => _tab = 0);
+    });
+  }
 
   @override
   void dispose() {
+    _c.removeListener(_onData);
     _c.dispose();
     super.dispose();
   }
@@ -99,6 +127,7 @@ class _VolunteerPortalState extends State<VolunteerPortal> {
               ],
             ),
             body: Column(children: [
+              if (Session.instance.isDemo) const DataBar(organisation: "", topInset: false),
               SyncBar(controller: _c),
               Expanded(
                 child: switch (_tab) {

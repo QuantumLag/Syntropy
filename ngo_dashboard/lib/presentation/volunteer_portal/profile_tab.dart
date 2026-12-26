@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:syntropy/core/services/session.dart';
 import 'package:syntropy/core/theme/app_colors.dart';
 import 'package:syntropy/core/theme/app_text_styles.dart';
+import 'package:syntropy/presentation/auth/change_password.dart';
 import 'package:syntropy/presentation/common/ui.dart';
 import 'package:syntropy/presentation/volunteer_portal/outbox_screen.dart';
 import 'package:syntropy/presentation/volunteer_portal/volunteer_controller.dart';
@@ -91,9 +92,14 @@ class ProfileTab extends StatelessWidget {
         ]),
       ),
       const SizedBox(height: 24),
+      if (!Session.instance.isDemo)
+        TextButton(
+            onPressed: () => showChangePassword(context), child: const Text("Change password")),
       TextButton(
-        onPressed: () => _signOut(context),
-        child: Text("Sign out", style: AppTextStyles.title.copyWith(color: AppColors.accentRed)),
+        onPressed: () =>
+            Session.instance.isDemo ? Session.instance.leaveDemo() : _signOut(context),
+        child: Text(Session.instance.isDemo ? "Leave the demo" : "Sign out",
+            style: AppTextStyles.title.copyWith(color: AppColors.accentRed)),
       ),
     ]);
   }

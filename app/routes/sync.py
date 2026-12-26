@@ -13,8 +13,9 @@ from fastapi import APIRouter, Depends, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
 
 from app.routes.reports import apply_mission_update
+from app.services import activity
 from app.services.auth import require_coordinator
-from app.services.firebase_service import get_db
+from app.services.firebase_service import get_db, pinned_workspace
 from app.services.ingest import ingest_report
 
 logger = logging.getLogger(__name__)
@@ -53,6 +54,11 @@ def _import_item(item: dict, volunteer: dict) -> dict:
 
 
 def _import_bundle(raw: bytes) -> dict:
+    with pinned_workspace():
+        return _import_items(raw)
+
+
+def _import_items(raw: bytes) -> dict:
     try:
         bundle = json.loads(raw)
         assert bundle["format"] == "syntropy-bundle"
@@ -73,9 +79,10 @@ def _import_bundle(raw: bytes) -> dict:
                 imported += 1
         except HTTPException as e:
             errors.append(str(e.detail))
-        except Exception as e:
+        except Exception:
             logger.exception("Bundle item failed")
-            errors.append(str(e))
+            errors.append("One item was damaged and couldn't be read.")
+    activity.log(f"Imported {imported} items from a phone", volunteer["name"])
     return {"volunteer": volunteer["name"], "imported": imported, "duplicates": duplicates, "errors": errors}
 
 
