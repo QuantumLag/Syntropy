@@ -1,7 +1,7 @@
 # Runs Syntropy: one address serves the coordinator dashboard, the volunteer app and the API.
-#   .\start.ps1             # start (builds the web app the first time)
-#   .\start.ps1 -Build      # rebuild the web app first
-#   .\start.ps1 -BuildApk   # rebuild the Android app first
+#   .\start.ps1             # start (needs only Python; or double-click start.cmd)
+#   .\start.ps1 -Build      # rebuild the web app first, after changing it (needs Flutter)
+#   .\start.ps1 -BuildApk   # rebuild the Android app first (needs Flutter and Android Studio)
 #   .\start.ps1 -Public     # also reachable from anywhere, over HTTPS (needs cloudflared)
 param([switch]$Build, [switch]$BuildApk, [switch]$Public)
 
@@ -11,10 +11,34 @@ $app = Join-Path $root "ngo_dashboard"
 $py = Join-Path $root ".venv\Scripts\python.exe"
 $port = 8000
 
+# Already running? Then just open it.
+try {
+    if ((Invoke-RestMethod "http://localhost:$port/health" -TimeoutSec 3).status -eq "ok" -and -not ($Build -or $BuildApk -or $Public)) {
+        Write-Host "Syntropy is already running. To run a newer version, close its window first." -ForegroundColor Yellow
+        Start-Process "http://localhost:$port"
+        exit 0
+    }
+} catch { }
+
 if (-not (Test-Path $py)) {
-    Write-Host "Creating Python virtual environment..." -ForegroundColor Cyan
+    $version = try { python -c "import sys; print('%d.%02d' % sys.version_info[:2])" } catch { "" }
+    if (-not $version -or [version]$version -lt [version]"3.11") {
+        Write-Host "Syntropy needs Python 3.11 or newer. Install it from https://www.python.org/downloads/ (tick 'Add python.exe to PATH'), then start again." -ForegroundColor Red
+        exit 1
+    }
+    Write-Host "Setting up. This takes a few minutes the first time..." -ForegroundColor Cyan
     python -m venv (Join-Path $root ".venv")
-    & $py -m pip install -r (Join-Path $root "requirements.txt")
+}
+# Also after a git pull that changes what is needed.
+$wanted = Join-Path $root "requirements.txt"
+$installed = Join-Path $root ".venv\installed.txt"
+if (-not (Test-Path $installed) -or (Get-FileHash $wanted).Hash -ne (Get-FileHash $installed).Hash) {
+    & $py -m pip install -q --disable-pip-version-check -r $wanted
+    if ($LASTEXITCODE -ne 0) { Write-Host "Installing didn't finish. Check the internet connection and start again." -ForegroundColor Red; exit 1 }
+    Copy-Item $wanted $installed
+}
+if (-not (Test-Path (Join-Path $root ".env"))) {
+    Write-Host "No Gemini key yet, so reports get basic scoring. To add one, copy .env.example to .env and fill in GEMINI_API_KEY." -ForegroundColor Yellow
 }
 
 $ip = & $py -c "import sys; sys.path.insert(0, sys.argv[1]); from app.routes.connect import _lan_ip; print(_lan_ip() or '')" $root
@@ -31,8 +55,13 @@ function Invoke-Flutter {
     } finally { Pop-Location }
 }
 
-if ($Build -or -not (Test-Path (Join-Path $app "build\web\index.html"))) {
+if ($Build) {
     Invoke-Flutter build web --no-wasm-dry-run --no-web-resources-cdn
+    & $py (Join-Path $root "tools\web_app.py") pack
+    Write-Host "Commit tools\web_app.zip with your changes, so others get them." -ForegroundColor Cyan
+} else {
+    & $py (Join-Path $root "tools\web_app.py") unpack
+    if ($LASTEXITCODE -ne 0) { exit 1 }
 }
 
 if ($BuildApk) {

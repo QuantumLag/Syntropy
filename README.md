@@ -1,187 +1,59 @@
-# 🧠 AI-Powered NGO Decision Intelligence Platform
+# Syntropy
 
-## 🚀 Overview
+Syntropy helps NGOs turn reports from the field into action. Volunteers send a photo, voice note, PDF or a few words;
+Gemini works out what is needed and how urgent it is; coordinators see it on a map and send the right people.
 
-This project is an AI-powered, multi-modal decision intelligence platform designed to help NGOs convert raw, unstructured field data into actionable insights and strategic decisions in real time.
+It is made for everyday community needs such as water, health, food, shelter, schooling and safety, as well as
+emergencies. The demo shows Bengaluru.
 
-NGOs often collect critical information through handwritten notes, audio reports, and documents. However, this data is scattered, unstructured, and difficult to analyze quickly during emergencies.
+## What it does
 
-This system bridges that gap by transforming raw inputs into structured data, prioritizing crises, and recommending actions.
+- **Reports in any form:** photos, handwritten notes, voice recordings, PDFs and text.
+- **Priorities:** each report gets a type of need and a score, checked against humanitarian standards.
+- **Map and list:** search, filter, edit and follow every incident until it's resolved.
+- **Teams:** suggests one lead and two supporters by skill and distance, with a briefing.
+- **Volunteer app:** missions, nearby incidents and reporting on Android or in a browser, also without signal.
+- **Files and analytics:** photos grouped by need, and an overview of what is happening.
+- **Real data and a demo:** separate, with a switch at the top of the app.
 
----
-
-## ❗ Problem Statement
-
-NGOs and social organizations collect large volumes of field data, but:
-
-* Data is often unstructured (images, audio, PDFs)
-* Information is fragmented across sources
-* No clear prioritization of urgent cases
-* Decision-making is slow and inefficient
-
----
-
-## 💡 Solution
-
-A unified platform that:
-
-* Accepts data in multiple formats
-* Uses AI to extract and analyze information
-* Generates structured insights
-* Stores and organizes reports
-* Enables faster, data-driven decision-making
-
----
-
-## 🔥 Key Features
-
-### 📥 Multi-Modal Input
-
-Supports:
-
-* Images (handwritten notes)
-* Audio (voice reports)
-* PDFs/documents
-* Plain text
-
----
-
-### 🧠 AI Processing Engine
-
-* Extracts key metrics:
-
-  * Location
-  * Severity
-  * People Affected
-  * Time Elapsed
-* Performs contextual analysis
-* Generates strategic recommendations
-
----
-
-### ✅ Structured Output Validation
-
-* Enforced using Pydantic models
-* Ensures consistent and reliable JSON responses
-
----
-
-### ⚙️ Backend API
-
-* Built using FastAPI
-* Endpoint:
-
-  * `POST /process` → Upload file and get analyzed output
-
----
-
-### 🗄️ Cloud Database Integration
-
-* Firebase Firestore used for storage
-* Stores all processed reports
-* Enables future analytics and tracking
-
----
-
-### 🔁 Error Handling & Reliability
-
-* Handles API failures
-* Retry logic for AI responses
-* Validation for incorrect outputs
-
----
-
-## 🧱 System Architecture
+## How it works
 
 ```
-User Upload (Image/Audio/PDF/Text)
-            ↓
-        FastAPI Backend
-            ↓
-    Input Processing Layer
-            ↓
-        AI (Gemini)
-            ↓
-    Pydantic Validation
-            ↓
-   Firebase Firestore (Storage)
-            ↓
-        JSON Response
+Volunteer app / dashboard (Flutter)
+        ↓  photo, voice, PDF, text + position
+FastAPI server  →  Gemini (keyword scoring if it is unavailable)
+        ↓
+SQLite on the server (or Firestore)  →  priorities, map, team suggestions
 ```
 
----
+| Folder | Contents |
+|---|---|
+| `app/` | The server: `routes/` (API) and `services/` (analysis, matching, storage, accounts) |
+| `ngo_dashboard/` | The Flutter app for coordinators and volunteers |
+| `reference_data/` | Humanitarian standards and scoring examples |
+| `uploads/` | Demo files and photos (sources in `uploads/sample_photos/CREDITS.md`) |
+| `tests/`, `tools/` | Server tests, and the ready-built web app |
 
-## 🛠️ Tech Stack
+## Setup
 
-### Backend
+You need [Python 3.11 or newer](https://www.python.org/downloads/) (on Windows, tick "Add python.exe to PATH") and
+internet access the first time.
 
-* Python
-* FastAPI
-
-### AI
-
-* Gemini API
-
-### Validation
-
-* Pydantic
-
-### Database
-
-* Firebase Firestore
-
-### Input Processing
-
-* PIL (images)
-* SpeechRecognition (audio)
-* pdfplumber (PDFs)
-
----
-
-## 📂 Project Structure
-
-```
-ngo-ai-platform/
-│
-├── app/
-│   ├── main.py
-│   ├── config.py
-│   │
-│   ├── routes/
-│   │   └── process.py
-│   │
-│   ├── services/
-│   │   ├── extractor.py
-│   │   ├── ai_service.py
-│   │   ├── validator.py
-│   │   └── firebase_service.py
-│   │
-│   ├── models/
-│   │   └── schema.py
-│   │
-│   └── utils/
-│       └── helpers.py
-│
-├── uploads/
-├── firebase_key.json
-├── requirements.txt
-└── README.md
+```bash
+git clone https://github.com/QuantumLag/Syntropy.git
+cd Syntropy
 ```
 
----
+- **Windows:** double-click `start.cmd`, or run `.\start.ps1`.
+- **macOS or Linux:** run `./start.sh`.
 
-## ⚙️ Setup & Running
+The first start installs what's needed, which takes a few minutes. Choose **Demo** at the top to look around.
 
-**Prerequisites:** Python 3.11+ and the Flutter SDK (for the web dashboard).
+For Gemini analysis, copy `.env.example` to `.env` and add your own free key from
+[Google AI Studio](https://aistudio.google.com/apikey). Everything else works without it.
 
-### Quick start (Windows)
-
-```powershell
-.\start.ps1             # first run sets everything up, then starts the server
-.\start.ps1 -Build      # rebuild the web app first
-.\start.ps1 -BuildApk   # rebuild the Android app first
-.\start.ps1 -Public     # also reachable from anywhere over HTTPS (needs cloudflared)
-```
+**Already have a copy?** Close the Syntropy window, run `git pull`, and start it again. If the browser still shows
+the old app, reload the page once.
 
 One address serves everything: http://localhost:8000. Your account decides what you see.
 
@@ -238,7 +110,7 @@ Set `GEOCODER_URL=off` to stop this, or point it at your own server.
 1. Start the server on a computer on the same Wi-Fi. If phones can't connect, allow port 8000
    through Windows Firewall; `start.ps1` prints the command.
 2. In the dashboard open **Settings** and scan the QR code with the phone. It opens `/get`.
-3. **Android:** install the app from that page. **iPhone:** use the page in Safari.
+3. **Android:** install the app from that page (the computer needs an app built with `-BuildApk`), or use the browser. **iPhone:** use the page in Safari.
 
 | | Works offline once open | Opens with no connection |
 |---|---|---|
@@ -257,18 +129,18 @@ Set `GEOCODER_URL=off` to stop this, or point it at your own server.
   Bluetooth, and a coordinator uses **Files → Import from volunteer**.
 - Sending happens while the app is open. Android does not send in the background yet.
 
-### Manual start
+### Changing the app
 
-```bash
-python -m venv .venv
-.venv/Scripts/pip install -r requirements.txt          # (Linux/macOS: .venv/bin/pip)
-.venv/Scripts/python -m uvicorn app.main:app --port 8000
+Running Syntropy doesn't need Flutter, because `tools/web_app.zip` holds the ready-built web app. To change the
+app itself, install Flutter 3.47.5, edit `ngo_dashboard/`, then:
 
-cd ngo_dashboard
-flutter pub get
-flutter build web                                      # served by the backend at http://localhost:8000
-# or: flutter run -d chrome --dart-define=API_BASE=http://localhost:8000
+```powershell
+.\start.ps1 -Build      # rebuild the web app, and refresh tools/web_app.zip (commit it too)
+.\start.ps1 -BuildApk   # rebuild the Android app (also needs Android Studio)
+.\start.ps1 -Public     # also reachable from anywhere over HTTPS (needs cloudflared)
 ```
+
+On macOS or Linux: `flutter build web --no-web-resources-cdn` in `ngo_dashboard`, then `python tools/web_app.py pack`.
 
 > **Windows note:** if your Flutter SDK path contains a space (e.g. `C:\Users\First Last\flutter`),
 > `flutter build web` fails in a native-asset build hook. Run Flutter via the 8.3 short path
@@ -353,101 +225,10 @@ All data endpoints need `Authorization: Bearer <token>` from `/auth/login`.
 | GET | `/files/search?query=` · `/files/{id}/download` | Raw-file vault |
 | GET | `/health` · `/system` | For uptime checks · datastore and AI status |
 
----
+## Not included yet
 
-## 📌 Current Capabilities
+Push notifications, SMS or email alerts, and sending from the phone while the app is closed.
 
-* Multi-format data ingestion
-* AI-powered data extraction
-* Structured analysis
-* Strategic recommendations
-* Cloud storage of reports
+## License
 
----
-
-## 🚧 Future Enhancements
-
-### 🔥 1. Priority Scoring Engine
-
-* Assign numerical scores to reports
-* Enable ranking of critical cases
-
----
-
-### 📊 2. Multi-Report Analysis Dashboard
-
-* View all reports in one place
-* Identify top priority regions
-* Filter and sort data
-
----
-
-### 📍 3. Map-Based Visualization
-
-* Display reports on a map
-* Color-coded priority levels
-
----
-
-### 🧑‍🤝‍🧑 4. Volunteer Allocation System
-
-* Match resources to needs
-* Suggest optimal deployment
-
----
-
-### ⚡ 5. Real-Time Updates
-
-* Live syncing using Firebase
-* Instant updates on new reports
-
----
-
-### 🧠 6. Decision Intelligence Layer
-
-* Automated insights:
-
-  * “Top critical area”
-  * “Recommended action”
-  * “Estimated impact”
-
----
-
-### 🔮 7. Predictive Analytics (Advanced)
-
-* Detect emerging crisis patterns
-* Forecast resource requirements
-
----
-
-## 🎯 Vision
-
-To build a **real-time AI-powered command center** that enables NGOs to:
-
-* Understand field conditions instantly
-* Prioritize effectively
-* Act faster and smarter
-
----
-
-## 🏁 Conclusion
-
-This project transforms NGO data workflows from:
-
-> ❌ Manual, fragmented, and reactive
-
-to:
-
-> ✅ Automated, structured, and decision-driven
-
----
-
-## 🤝 Contribution
-
-Contributions, ideas, and improvements are welcome!
-
----
-
-## 📜 License
-
-This project is open-source and available under the MIT License.
+MIT.
